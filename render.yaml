@@ -1,0 +1,17 @@
+# Render.com 무료 배포용 설정 (24시간 밖에서 폰으로 접속)
+# 사용법은 README_설치방법.md 의 "③ 밖에서도 쓰기 — Render 무료 배포" 를 참고하세요.
+services:
+  - type: web
+    name: wyckoff-control-tower
+    runtime: python
+    plan: free
+    region: singapore        # 한국과 가장 가까운 무료 리전 (원하면 oregon 등으로 변경)
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      - key: HOST
+        value: "0.0.0.0"

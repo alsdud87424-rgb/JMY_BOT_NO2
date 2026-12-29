@@ -1,0 +1,1269 @@
+<!doctype html>
+<html lang="ko" data-wide>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>와이코프 차트</title>
+<!-- PWA: 홈 화면 추가 / 단독 앱 실행 -->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F6F7F9">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101114">
+<meta name="theme-color" content="#101114">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="와이코프">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<style>
+:root{
+  --ground:#F6F7F9; --card:#FFFFFF; --fill:#F3F4F6;
+  --text:#111214; --quiet:#6B7078; --faint:#9AA0A8;
+  --key:#000000; --on-key:#FFFFFF;
+  --up:#cf2020; --down:#2563eb;
+  --p0:#7a5900; --p1:#166534; --p2:#9a3412; --p3:#b91c1c;
+  --p0-bg:rgba(234,179,8,.18); --p1-bg:rgba(34,197,94,.14); --p2-bg:rgba(249,115,22,.14); --p3-bg:rgba(220,38,38,.12);
+  --s-sc:#9a5000; --s-bc:#6d28d9; --s-exl:#0e7490; --s-exh:#be185d; --s-base:#166534; --s-up:#b91c1c; --s-dn:#1d4ed8;
+  --r:20px; --rs:12px;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --ground:#101114; --card:#1B1D22; --fill:rgb(255 255 255 / .07);
+    --text:#F4F5F7; --quiet:#B6BAC4; --faint:#7E8490;
+    --key:#F4F5F7; --on-key:#111214;
+    --up:#f87171; --down:#60a5fa;
+    --p0:#fbbf24; --p1:#4ade80; --p2:#fb923c; --p3:#f87171;
+    --p0-bg:rgba(234,179,8,.18); --p1-bg:rgba(34,197,94,.16); --p2-bg:rgba(251,146,60,.16); --p3-bg:rgba(248,113,113,.16);
+    --s-sc:#fbbf24; --s-bc:#c084fc; --s-exl:#22d3ee; --s-exh:#f472b6; --s-base:#4ade80; --s-up:#f87171; --s-dn:#60a5fa;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--ground); color:var(--text);
+  font-family:Pretendard, system-ui, -apple-system, sans-serif;
+  font-variant-numeric:tabular-nums; font-size:14px; line-height:1.4;
+  word-break:keep-all; overflow-wrap:break-word;
+  -webkit-tap-highlight-color:transparent; overflow-x:hidden;
+}
+button{font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; touch-action:manipulation}
+button:active{transform:scale(.97)}
+button,a{-webkit-tap-highlight-color:transparent}
+button, .row, .fchip, .pchip, .seg button, .star, .tfb{transition:transform .12s ease-out, background-color .15s ease-out, color .15s ease-out, opacity .15s}
+h1,h2,h3,p,ul{margin:0}
+h1,h2,h3{text-wrap:balance}
+.meta{font-size:12px; color:var(--quiet); font-weight:400}
+.k{color:var(--quiet); font-weight:500}
+.pos{color:var(--up)} .neg{color:var(--down)} .flat{color:var(--quiet)} .dim{color:var(--faint)}
+.page{max-width:1720px; margin:0 auto; padding:10px 12px calc(26px + env(safe-area-inset-bottom));}
+
+/* ---------- header ---------- */
+.top{display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; padding:2px 2px 10px}
+.brand{display:flex; align-items:baseline; gap:10px; min-width:0}
+h1{font-size:20px; font-weight:800; letter-spacing:-0.02em}
+.ctls{display:flex; gap:8px; flex-wrap:wrap}
+.seg{display:inline-flex; background:var(--fill); border-radius:999px; padding:2px; gap:2px}
+.seg button{min-height:44px; padding:0 13px; border-radius:999px; font-size:13px; font-weight:600; color:var(--quiet); white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--key); color:var(--on-key)}
+.notice{display:flex; align-items:center; justify-content:space-between; gap:10px; background:var(--fill); border-radius:12px; padding:8px 8px 8px 12px; margin:0 0 10px; font-size:12.5px; color:var(--text)}
+.notice.err{outline:1.5px solid var(--up)}
+.notice button{min-height:44px; min-width:44px; padding:0 12px; border-radius:999px; background:var(--card); color:var(--quiet); font-size:12px; font-weight:600}
+.notice[hidden]{display:none}
+
+/* ---------- strip ---------- */
+.strip{display:flex; gap:8px; overflow-x:auto; padding:2px 2px 10px; min-width:0; scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.pchip{flex:0 0 auto; display:inline-flex; align-items:center; gap:7px; min-height:44px; padding:0 14px; border-radius:999px; background:var(--card); font-size:13px; font-weight:600; color:var(--text); white-space:nowrap}
+.pchip .sw{width:10px; height:10px; border-radius:3px; display:inline-block}
+.pchip b{font-size:15px; font-weight:800}
+.pchip[aria-pressed="true"]{background:var(--key); color:var(--on-key)}
+.pchip[aria-pressed="true"] b{color:var(--on-key)}
+
+/* ---------- mobile tabs ---------- */
+.mtabs{display:grid; grid-template-columns:1fr 1fr; gap:3px; background:var(--fill); border-radius:999px; padding:3px; margin:0 2px 10px}
+.mtabs button{min-height:44px; border-radius:999px; font-weight:700; font-size:14px; color:var(--quiet)}
+.mtabs button[aria-pressed="true"]{background:var(--key); color:var(--on-key)}
+
+/* ---------- grid ---------- */
+.grid{display:block}
+.center, .side{min-width:0}
+.card{background:var(--card); border-radius:var(--r); padding:14px}
+.center > * + *, .side > * + *{margin-top:12px}
+
+@media (max-width:899px){
+  body[data-mtab="chart"] .scan{display:none}
+  body[data-mtab="scan"] .center, body[data-mtab="scan"] .side{display:none}
+}
+@media (min-width:900px){
+  .mtabs{display:none}
+  .grid{display:grid; grid-template-columns:330px minmax(0,1fr); gap:12px; align-items:start}
+  .side{grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:12px}
+  .side > * + *{margin-top:0}
+}
+@media (min-width:1280px){
+  .grid{grid-template-columns:340px minmax(0,1fr) 340px}
+  .side{grid-column:auto; display:block}
+  .side > * + *{margin-top:12px}
+}
+
+/* ---------- scanner ---------- */
+.scan{display:flex; flex-direction:column; gap:10px}
+.search{position:relative}
+.search input{
+  width:100%; height:44px; border:0; border-radius:12px; background:var(--fill); color:var(--text);
+  padding:0 12px; font:inherit; font-size:14px; outline:none; appearance:none;
+  -webkit-appearance:none;
+}
+.search input::placeholder{color:var(--faint)}
+.search input:focus{box-shadow:inset 0 0 0 2px var(--key)}
+.drop{position:absolute; left:0; right:0; top:48px; z-index:30; background:var(--card); border-radius:12px; box-shadow:0 8px 28px rgb(0 0 0 / .14); padding:4px; max-height:300px; overflow:auto}
+.drop button{display:block; width:100%; text-align:left; min-height:44px; padding:0 12px; border-radius:8px; font-size:14px; font-weight:600}
+.drop button:active{background:var(--fill)}
+.drop .empty{padding:12px; font-size:12.5px; color:var(--quiet)}
+.filters, .favs{display:flex; gap:6px; flex-wrap:wrap; align-items:center}
+.fchip{
+  position:relative; display:inline-flex; align-items:center; gap:4px;
+  height:32px; padding:0 11px; border-radius:999px; background:var(--fill);
+  font-size:12.5px; font-weight:600; color:var(--quiet); white-space:nowrap;
+}
+.fchip::after{content:""; position:absolute; inset:-6px -2px}
+.fchip[aria-pressed="true"]{background:var(--key); color:var(--on-key)}
+.favs .fchip{font-weight:700; color:var(--text)}
+.favs .fchip[aria-pressed="true"]{background:var(--key); color:var(--on-key)}
+.filters .sig-EX_L, .filters .sig-EX_H{font-size:12px}
+.slist{display:flex; flex-direction:column; gap:2px}
+.slist .empty{padding:14px 6px; font-size:13px; color:var(--quiet)}
+.row{display:flex; flex-direction:column; gap:3px; width:100%; text-align:left; padding:8px 10px; border-radius:12px; min-height:54px}
+.row:hover{background:var(--fill)}
+.row[aria-current="true"]{background:var(--fill)}
+.row-top{display:flex; justify-content:space-between; align-items:center; gap:6px; min-width:0}
+.row-sym{font-weight:800; font-size:14px; letter-spacing:-0.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.row-sigs{display:flex; gap:4px; flex-wrap:nowrap; overflow:hidden; justify-content:flex-end}
+.row-bot{display:flex; align-items:center; gap:8px; font-size:12.5px}
+.row-price{font-weight:700}
+.row-bot .ph{margin-left:auto}
+.sig{display:inline-flex; align-items:baseline; gap:3px; font-size:12px; font-weight:800; white-space:nowrap}
+.sig i{font-style:normal; font-weight:500; font-size:11px; opacity:.72}
+.sig.fresh{background:var(--fill); padding:1px 6px; border-radius:999px}
+.sig-SC{color:var(--s-sc)} .sig-BC{color:var(--s-bc)} .sig-EX_L{color:var(--s-exl)} .sig-EX_H{color:var(--s-exh)} .sig-BASE{color:var(--s-base)} .sig-UP{color:var(--s-up)} .sig-DN{color:var(--s-dn)}
+.ph{display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11.5px; font-weight:700; white-space:nowrap}
+.ph0{background:var(--p0-bg); color:var(--p0)} .ph1{background:var(--p1-bg); color:var(--p1)} .ph2{background:var(--p2-bg); color:var(--p2)} .ph3{background:var(--p3-bg); color:var(--p3)}
+.phn{background:var(--fill); color:var(--quiet)}
+
+/* ---------- summary ---------- */
+.sum{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; align-items:center}
+.symrow{display:flex; align-items:center; gap:2px}
+.symrow h2{font-size:17px; font-weight:800; letter-spacing:-0.01em}
+.star{width:44px; height:44px; border-radius:999px; font-size:18px; color:var(--faint); display:inline-flex; align-items:center; justify-content:center}
+.star.on{color:#eab308}
+.pricerow{display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px}
+.price{font-size:28px; font-weight:800; letter-spacing:-0.02em; line-height:1.1}
+.chgs{display:flex; gap:10px; flex-wrap:wrap}
+.chg{font-size:12.5px; font-weight:700}
+.sum-phase{display:flex; flex-direction:column; align-items:flex-end; gap:3px; text-align:right}
+.sum-phase .ph{font-size:13px; padding:4px 12px}
+.tfrow{grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px}
+.tfb{position:relative; display:inline-flex; align-items:center; gap:5px; height:32px; padding:0 10px; border-radius:999px; font-size:12px; font-weight:700}
+.tfb::after{content:""; position:absolute; inset:-6px -2px}
+.tfb b{font-size:11px; font-weight:800; opacity:.85}
+.tfb.cur{box-shadow:inset 0 0 0 2px var(--key)}
+.tfb.ph0{background:var(--p0-bg)} .tfb.ph1{background:var(--p1-bg)} .tfb.ph2{background:var(--p2-bg)} .tfb.ph3{background:var(--p3-bg)}
+.tfb.phn{background:var(--fill); color:var(--quiet)}
+.recent{grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; font-size:12px}
+
+/* ---------- chart ---------- */
+.chartcard{padding:12px 10px 10px}
+.hud{display:flex; flex-wrap:wrap; gap:2px 12px; font-size:12px; color:var(--quiet); padding:0 4px 8px; min-height:20px}
+.hud b{color:var(--text); font-weight:700}
+.hud em{font-style:normal; font-weight:600}
+.hud .c-SC{color:var(--s-sc)} .hud .c-BC{color:var(--s-bc)} .hud .c-EX_L{color:var(--s-exl)} .hud .c-EX_H{color:var(--s-exh)} .hud .c-BASE{color:var(--s-base)} .hud .c-UP{color:var(--s-up)} .hud .c-DN{color:var(--s-dn)}
+.layers{display:flex; flex-wrap:wrap; gap:6px; padding:0 4px 8px}
+.cw{position:relative; height:330px; touch-action:none; user-select:none; -webkit-user-select:none}
+.cw canvas{display:block; width:100%; height:100%; touch-action:none; transition:opacity .15s ease-out}
+body.loading .cw canvas{opacity:.4}
+.chartctl{display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:8px 2px 0}
+.navbtns{display:flex; gap:4px; align-items:center}
+.navbtns button{min-width:44px; min-height:44px; padding:0 10px; border-radius:12px; background:var(--fill); font-size:14px; font-weight:700; color:var(--text)}
+.navbtns button#toLatest{font-size:12.5px}
+@media (min-width:900px){ .cw{height:430px} }
+@media (min-width:1280px){ .cw{height:460px} }
+
+/* ---------- stats & legend ---------- */
+.cardhead{display:flex; align-items:baseline; justify-content:space-between; gap:8px}
+.card h3{font-size:15px; font-weight:800; letter-spacing:-0.01em}
+.stbl{width:100%; border-collapse:collapse; font-size:12.5px; margin-top:8px}
+.stbl th{font-size:11px; color:var(--quiet); font-weight:500; text-align:right; padding:0 0 4px; white-space:nowrap}
+.stbl th small{font-size:10px}
+.stbl th:first-child, .stbl td:first-child{text-align:left}
+.stbl td{text-align:right; padding:6px 0; white-space:nowrap}
+.stbl td:first-child{padding-right:4px}
+.note{font-size:11.5px; color:var(--quiet); margin-top:8px; line-height:1.45}
+.lg{list-style:none; padding:0; margin:8px 0 0; display:flex; flex-direction:column; gap:8px}
+.lg li{display:flex; gap:8px; align-items:flex-start; font-size:12.5px}
+.lg .sw{width:14px; height:14px; border-radius:4px; flex:0 0 auto; margin-top:2px}
+.lg .s0{background:var(--p0-bg); box-shadow:inset 0 0 0 2px var(--p0)}
+.lg .s1{background:var(--p1-bg); box-shadow:inset 0 0 0 2px var(--p1)}
+.lg .s2{background:var(--p2-bg); box-shadow:inset 0 0 0 2px var(--p2)}
+.lg .s3{background:var(--p3-bg); box-shadow:inset 0 0 0 2px var(--p3)}
+.lg b{font-weight:700; margin-right:5px}
+.lg .d{color:var(--quiet)}
+.foot{font-size:11.5px; color:var(--quiet); text-align:center; padding:14px 4px 0}
+</style>
+</head>
+<body data-mtab="chart">
+<div class="page">
+
+<header class="top">
+  <div class="brand"><h1>와이코프 차트</h1><span class="meta" id="scanMeta"></span></div>
+  <div class="ctls">
+    <div class="seg" id="exSeg" role="group" aria-label="거래소">
+      <button type="button" data-ex="binance">바이낸스</button>
+      <button type="button" data-ex="bybit">바이비트</button>
+    </div>
+    <div class="seg" id="itvSeg" role="group" aria-label="주기">
+      <button type="button" data-itv="1h">1시간</button>
+      <button type="button" data-itv="4h">4시간</button>
+      <button type="button" data-itv="1d">일봉</button>
+      <button type="button" data-itv="1w">주봉</button>
+    </div>
+  </div>
+</header>
+
+<div class="notice" id="notice" hidden><span id="noticeText"></span><button type="button" id="noticeX">닫기</button></div>
+
+<section class="strip" aria-label="국면 분포">
+  <button type="button" class="pchip" data-pf="0"><i class="sw" style="background:var(--p0)"></i>축적<b id="cnt0">–</b></button>
+  <button type="button" class="pchip" data-pf="1"><i class="sw" style="background:var(--p1)"></i>상승<b id="cnt1">–</b></button>
+  <button type="button" class="pchip" data-pf="2"><i class="sw" style="background:var(--p2)"></i>분산<b id="cnt2">–</b></button>
+  <button type="button" class="pchip" data-pf="3"><i class="sw" style="background:var(--p3)"></i>하락<b id="cnt3">–</b></button>
+  <button type="button" class="pchip" data-pf="hot">최근 3봉 신호<b id="cntHot">–</b></button>
+</section>
+
+<nav class="mtabs" id="mtabs" aria-label="화면 전환">
+  <button type="button" data-mtab="scan">스캐너</button>
+  <button type="button" data-mtab="chart">차트 분석</button>
+</nav>
+
+<main class="grid">
+  <aside class="scan card" aria-label="신호 스캐너">
+    <div class="search">
+      <input id="q" type="search" placeholder="종목 검색 (예: SOL, PEPE)" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="종목 검색">
+      <div class="drop" id="drop" hidden></div>
+    </div>
+    <div class="favs" id="favs" aria-label="즐겨찾기"></div>
+    <div class="filters" id="filters" aria-label="필터"></div>
+    <div class="slist" id="slist"></div>
+  </aside>
+
+  <div class="center">
+    <section class="sum card" aria-label="종목 요약">
+      <div class="sum-main">
+        <div class="symrow"><h2 id="sym">BTCUSDT</h2><button type="button" id="favBtn" class="star" aria-label="즐겨찾기 토글" aria-pressed="false">☆</button></div>
+        <div class="pricerow">
+          <span class="price" id="price">–</span>
+          <span class="chgs"><span class="chg" id="chg24"></span><span class="chg" id="chgPer"></span></span>
+        </div>
+      </div>
+      <div class="sum-phase">
+        <span class="ph phn" id="phaseBadge">국면 –</span>
+        <span class="meta" id="phaseDesc"></span>
+      </div>
+      <div class="tfrow" id="tfrow" aria-label="주기별 국면"></div>
+      <div class="recent" id="recent"></div>
+    </section>
+
+    <section class="chartcard card" aria-label="캔들 차트">
+      <div class="hud" id="hud"></div>
+      <div class="layers" id="layers" aria-label="레이어"></div>
+      <div class="cw" id="cw"><canvas id="cv" aria-label="와이코프 캔들 차트"></canvas></div>
+      <div class="chartctl">
+        <div class="seg" id="rangeSeg" role="group" aria-label="기간">
+          <button type="button" data-r="180">180봉</button>
+          <button type="button" data-r="240">240봉</button>
+          <button type="button" data-r="365">365봉</button>
+        </div>
+        <div class="navbtns">
+          <button type="button" id="panL" aria-label="왼쪽으로 이동">◀</button>
+          <button type="button" id="zoomOut" aria-label="축소">−</button>
+          <button type="button" id="zoomIn" aria-label="확대">＋</button>
+          <button type="button" id="panR" aria-label="오른쪽으로 이동">▶</button>
+          <button type="button" id="toLatest">최신</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="side">
+    <section class="stats card" aria-label="신호별 통계">
+      <div class="cardhead"><h3>신호별 과거 성과</h3><span class="meta" id="statsMeta"></span></div>
+      <table class="stbl">
+        <thead><tr><th>신호</th><th>횟수</th><th>+5봉</th><th>+10봉</th><th>+20봉</th><th>적중률<br><small>5·10·20%</small></th></tr></thead>
+        <tbody id="stbody"></tbody>
+      </table>
+      <p class="note">평균 수익률은 신호 종가 → N봉 뒤 종가. 적중률은 방향(상승 신호 +, 하락 신호 −) 기준. 표본 부족은 – 표시.</p>
+    </section>
+
+    <section class="legend card" aria-label="국면 범례">
+      <h3>4국면 배경 · 각 주기 독립 계산</h3>
+      <ul class="lg">
+        <li><i class="sw s0"></i><div><b>축적</b><span class="d">하락 후 저점 구간 · 변동성 수축, 거래량 감소</span></div></li>
+        <li><i class="sw s1"></i><div><b>상승</b><span class="d">EMA 상향 배열 · 고점·저점 상승 (마크업)</span></div></li>
+        <li><i class="sw s2"></i><div><b>분산</b><span class="d">상승 후 고점 구간 · 모멘텀 둔화</span></div></li>
+        <li><i class="sw s3"></i><div><b>하락</b><span class="d">EMA 하향 배열 · 고점·저점 하락 (마크다운)</span></div></li>
+      </ul>
+      <p class="note">1시간·4시간·일봉·주봉 각각 <b>그 주기의 확정 마감봉만</b>으로 국면과 7개 신호(SC?·BC?·EX↑·EX↓·BASE·▲UP·▼DN)를 독립 계산합니다. 주기끼리 국면이 달라도 정상입니다. 모든 신호는 확정 마감봉 기준(리페인팅 없음).</p>
+    </section>
+  </div>
+</main>
+
+<footer class="foot">각 주기 독립 계산 (확정 마감봉 기준, 리페인팅 없음) · 데이터: 바이낸스 USDT-M 선물 / 바이비트 Linear</footer>
+</div>
+<!--INIT-->
+<script>
+(function () {
+'use strict';
+
+var INIT = window.initialData || null;
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) {} }
+
+var PH = ['축적', '상승', '분산', '하락'];
+var ITVS = ['1h', '4h', '1d', '1w'];
+var ITV_LABEL = { '1h': '1시간봉', '4h': '4시간봉', '1d': '일봉', '1w': '주봉' };
+var ITV_SHORT = { '1h': '1H', '4h': '4H', '1d': '1D', '1w': '1W' };
+var ITV_UNIT = { '1h': '봉', '4h': '봉', '1d': '일', '1w': '주' };
+var SIG_LABEL = { SC: 'SC?', BC: 'BC?', EX_L: 'EX↑', EX_H: 'EX↓', BASE: 'BASE', UP: '▲UP', DN: '▼DN' };
+var SIG_ORDER = ['SC', 'BC', 'EX_L', 'EX_H', 'BASE', 'UP', 'DN'];
+var SIG_DIR = { SC: 1, EX_L: 1, BASE: 1, UP: 1, BC: -1, EX_H: -1, DN: -1 };
+var LAYER_DEFS = [['phase', '4국면 배경'], ['scbc', 'SC?·BC?'], ['ex', 'EX'], ['base', 'BASE'], ['updown', '▲UP·▼DN'], ['ema', 'EMA']];
+var LAYER_SIGS = { scbc: ['SC', 'BC'], ex: ['EX_L', 'EX_H'], base: ['BASE'], updown: ['UP', 'DN'] };
+var DEFAULT_FAVS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
+var FILTERS = [
+  { k: 'all', l: '전체' }, { k: 'hot', l: '신호 포착' },
+  { k: 'phase:0', l: '축적' }, { k: 'phase:1', l: '상승' }, { k: 'phase:2', l: '분산' }, { k: 'phase:3', l: '하락' },
+  { k: 'sig:SC', l: 'SC?' }, { k: 'sig:BC', l: 'BC?' }, { k: 'sig:EX_L', l: 'EX↑' }, { k: 'sig:EX_H', l: 'EX↓' },
+  { k: 'sig:BASE', l: 'BASE' }, { k: 'sig:UP', l: '▲UP' }, { k: 'sig:DN', l: '▼DN' }
+];
+
+var S = {
+  exchange: 'binance', interval: '1d', range: 240, symbol: 'BTCUSDT',
+  chart: null, scanner: null, phases: null,
+  view: { count: 0, end: 0 },
+  layers: { phase: true, scbc: true, ex: true, base: true, updown: true, ema: true },
+  filter: 'all',
+  cross: { idx: null, y: null },
+  geo: null,
+  token: 0, scanToken: 0, phaseToken: 0,
+  scanAt: 0, chartAt: 0, phaseAt: 0
+};
+
+/* ------------------------------------------------------------------ format */
+function fmtNum(v, dp) {
+  if (v == null || !isFinite(v)) return '–';
+  var d = Math.max(0, Math.min(10, dp == null ? 2 : dp));
+  try { return Number(v).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: 0 }); } catch (e) { return String(v); }
+}
+function fmtPct(x) {
+  if (x == null || !isFinite(x)) return '–';
+  return (x > 0 ? '+' : '') + Number(x).toFixed(2) + '%';
+}
+function pctCls(x) { return x > 0 ? 'pos' : (x < 0 ? 'neg' : 'flat'); }
+function fmtVol(v) {
+  if (v == null) return '–';
+  var a = Math.abs(v);
+  if (a >= 1e9) return (v / 1e9).toFixed(2) + 'B';
+  if (a >= 1e6) return (v / 1e6).toFixed(2) + 'M';
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + 'K';
+  if (a >= 1) return v.toFixed(2);
+  return Number(v).toPrecision(3);
+}
+function kst(sec) {
+  var d = new Date((sec + 9 * 3600) * 1000);
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: d.getUTCHours(), mm: d.getUTCMinutes(), wd: '일월화수목금토'[d.getUTCDay()] };
+}
+function p2(n) { return (n < 10 ? '0' : '') + n; }
+function fmtDate(sec) { if (sec == null) return '–'; var t = kst(sec); return t.y + '.' + p2(t.mo) + '.' + p2(t.d); }
+function fmtDateTime(sec, itv) {
+  var t = kst(sec);
+  if (itv === '1w') return t.y + '.' + p2(t.mo) + '.' + p2(t.d) + ' 주봉';
+  if (itv === '1d') return t.y + '.' + p2(t.mo) + '.' + p2(t.d) + ' (' + t.wd + ')';
+  return t.y + '.' + p2(t.mo) + '.' + p2(t.d) + ' (' + t.wd + ') ' + p2(t.hh) + ':' + p2(t.mm);
+}
+function fmtAxis(v, dp) {
+  var a = Math.abs(v);
+  if (a >= 1000) return Number(v).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (a >= 1) return Number(v).toLocaleString('en-US', { maximumFractionDigits: Math.min(dp, 4), minimumFractionDigits: 0 });
+  return Number(v).toPrecision(4).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+}
+function niceTicks(lo, hi, n) {
+  var span = hi - lo;
+  if (!(span > 0)) return [lo];
+  var raw = span / n;
+  var mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  var norm = raw / mag;
+  var step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+  var out = [];
+  for (var v = Math.ceil(lo / step) * step; v < hi; v += step) out.push(+v.toPrecision(10));
+  return out;
+}
+
+/* ------------------------------------------------------------------ notice */
+function showNotice(msg, isError) {
+  var el = $('notice');
+  if (!msg) { el.hidden = true; return; }
+  $('noticeText').textContent = msg;
+  el.classList.toggle('err', !!isError);
+  el.hidden = false;
+}
+
+/* ------------------------------------------------------------------ favorites */
+function isFav(ex, sym) {
+  var v = lsGet('fav_' + ex + '_' + sym);
+  if (v === '1') return true;
+  if (v === '0') return false;
+  return DEFAULT_FAVS.indexOf(sym) >= 0;
+}
+function toggleFav() {
+  var ex = S.exchange, sym = S.symbol;
+  lsSet('fav_' + ex + '_' + sym, isFav(ex, sym) ? '0' : '1');
+  renderFavs(); renderSummary();
+}
+function listFavs(ex) {
+  var out = DEFAULT_FAVS.filter(function (s) { return isFav(ex, s); });
+  try {
+    var pre = 'fav_' + ex + '_';
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(pre) === 0 && localStorage.getItem(k) === '1') {
+        var sym = k.slice(pre.length);
+        if (out.indexOf(sym) < 0) out.push(sym);
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+function renderFavs() {
+  var list = listFavs(S.exchange);
+  if (!list.length) { $('favs').innerHTML = '<span class="meta">즐겨찾기 없음 — 차트의 ☆로 추가</span>'; return; }
+  $('favs').innerHTML = list.map(function (s) {
+    return '<button type="button" class="fchip" data-sym="' + esc(s) + '" aria-pressed="' + (s === S.symbol ? 'true' : 'false') + '">' + esc(s.replace(/USDT$/, '')) + '</button>';
+  }).join('');
+}
+
+/* ------------------------------------------------------------------ segments / chips */
+function renderSegs() {
+  Array.prototype.forEach.call(document.querySelectorAll('#exSeg button'), function (b) { b.setAttribute('aria-pressed', b.dataset.ex === S.exchange ? 'true' : 'false'); });
+  Array.prototype.forEach.call(document.querySelectorAll('#itvSeg button'), function (b) { b.setAttribute('aria-pressed', b.dataset.itv === S.interval ? 'true' : 'false'); });
+  Array.prototype.forEach.call(document.querySelectorAll('#rangeSeg button'), function (b) { b.setAttribute('aria-pressed', Number(b.dataset.r) === S.range ? 'true' : 'false'); });
+  Array.prototype.forEach.call(document.querySelectorAll('#mtabs button'), function (b) { b.setAttribute('aria-pressed', b.dataset.mtab === document.body.dataset.mtab ? 'true' : 'false'); });
+}
+function renderLayers() {
+  $('layers').innerHTML = LAYER_DEFS.map(function (d) {
+    return '<button type="button" class="fchip lchip" data-layer="' + d[0] + '" aria-pressed="' + (S.layers[d[0]] ? 'true' : 'false') + '">' + d[1] + '</button>';
+  }).join('');
+}
+function layerSigOn(t) {
+  for (var k in LAYER_SIGS) { if (LAYER_SIGS[k].indexOf(t) >= 0) return !!S.layers[k]; }
+  return true;
+}
+function renderFilters() {
+  $('filters').innerHTML = FILTERS.map(function (f) {
+    var cls = 'fchip' + (f.k.indexOf('sig:') === 0 ? ' sig-' + f.k.slice(4) : '');
+    return '<button type="button" class="' + cls + '" data-f="' + esc(f.k) + '" aria-pressed="' + (S.filter === f.k ? 'true' : 'false') + '">' + esc(f.l) + '</button>';
+  }).join('');
+  Array.prototype.forEach.call(document.querySelectorAll('.strip .pchip'), function (b) {
+    var k = b.dataset.pf === 'hot' ? 'hot' : 'phase:' + b.dataset.pf;
+    b.setAttribute('aria-pressed', S.filter === k ? 'true' : 'false');
+  });
+}
+
+/* ------------------------------------------------------------------ scanner */
+function renderStrip() {
+  var sc = S.scanner;
+  var c = sc && sc.counts ? sc.counts.phase : null;
+  for (var i = 0; i < 4; i++) $('cnt' + i).textContent = c ? c[i] : '–';
+  $('cntHot').textContent = sc && sc.counts ? sc.counts.hot : '–';
+  var meta = '';
+  if (sc) {
+    var at = S.scanAt ? new Date(S.scanAt) : null;
+    meta = ITV_LABEL[sc.interval] + ' · 상위 ' + sc.top + '종목' + (at ? ' · ' + p2(at.getHours()) + ':' + p2(at.getMinutes()) + ' 스캔' : '');
+  }
+  $('scanMeta').textContent = meta;
+}
+function itemMatch(it, f) {
+  if (f === 'all') return true;
+  if (f === 'hot') return !!it.hot;
+  if (f.indexOf('phase:') === 0) return it.ph === Number(f.slice(6));
+  if (f.indexOf('sig:') === 0) {
+    var t = f.slice(4);
+    return (it.sig || []).some(function (x) { return x[0] === t; });
+  }
+  return true;
+}
+function sigChipsHtml(sig) {
+  if (!sig || !sig.length) return '';
+  return sig.map(function (x) {
+    var t = x[0], ago = x[1];
+    return '<span class="sig sig-' + t + (ago <= 2 ? ' fresh' : '') + '">' + SIG_LABEL[t] + '<i>' + (ago === 0 ? '방금' : ago + '봉') + '</i></span>';
+  }).join('');
+}
+function renderScanList() {
+  var sc = S.scanner, el = $('slist');
+  if (!sc || !sc.items) { el.innerHTML = '<p class="empty">스캐너 불러오는 중…</p>'; return; }
+  var items = sc.items.filter(function (it) { return itemMatch(it, S.filter); });
+  if (!items.length) { el.innerHTML = '<p class="empty">조건에 맞는 종목이 없습니다.</p>'; return; }
+  el.innerHTML = items.map(function (it) {
+    var ph = it.ph != null ? '<span class="ph ph' + it.ph + '">' + PH[it.ph] + '</span>' : '<span class="ph phn">국면 –</span>';
+    return '<button type="button" class="row" data-sym="' + esc(it.s) + '" aria-current="' + (it.s === S.symbol ? 'true' : 'false') + '">' +
+      '<span class="row-top"><span class="row-sym">' + esc(it.s) + '</span><span class="row-sigs">' + sigChipsHtml(it.sig) + '</span></span>' +
+      '<span class="row-bot"><span class="row-price">' + fmtNum(it.p, it.dp) + '</span>' +
+      '<span class="' + pctCls(it.chg) + '">' + fmtPct(it.chg) + '</span>' + ph + '</span></button>';
+  }).join('');
+}
+
+/* ------------------------------------------------------------------ summary / tf / stats / hud */
+function renderSummary() {
+  var c = S.chart;
+  $('sym').textContent = S.symbol;
+  var fav = isFav(S.exchange, S.symbol);
+  var fb = $('favBtn');
+  fb.textContent = fav ? '★' : '☆';
+  fb.classList.toggle('on', fav);
+  fb.setAttribute('aria-pressed', fav ? 'true' : 'false');
+  var pb = $('phaseBadge'), pd = $('phaseDesc');
+  if (!c || c.symbol !== S.symbol) {
+    $('price').textContent = '–'; $('chg24').textContent = ''; $('chgPer').textContent = '';
+    pb.className = 'ph phn'; pb.textContent = ITV_SHORT[S.interval] + ' 국면 –'; pd.textContent = '';
+    $('recent').innerHTML = ''; renderTF(); return;
+  }
+  $('price').textContent = fmtNum(c.price, c.dp);
+  var c24 = $('chg24'), cp = $('chgPer');
+  if (c.chg24 != null) {
+    c24.innerHTML = '<span class="k">24h</span> ' + fmtPct(c.chg24);
+    c24.className = 'chg ' + pctCls(c.chg24);
+  } else {
+    c24.innerHTML = '<span class="k">주간 변동</span> ' + fmtPct(c.chg_bar);
+    c24.className = 'chg ' + pctCls(c.chg_bar);
+  }
+  cp.innerHTML = '<span class="k">기간</span> ' + fmtPct(c.chg_period);
+  cp.className = 'chg ' + pctCls(c.chg_period);
+
+  if (c.phase != null) {
+    pb.className = 'ph ph' + c.phase;
+    pb.textContent = ITV_SHORT[c.interval] + ' ' + PH[c.phase];
+    pd.textContent = c.phase_bars + ITV_UNIT[c.interval] + '째' + (c.phase_since ? ' · ' + fmtDate(c.phase_since) + '부터' : '');
+  } else {
+    pb.className = 'ph phn'; pb.textContent = ITV_SHORT[c.interval] + ' 국면 –'; pd.textContent = '데이터 부족';
+  }
+
+  var rec = c.recent || [];
+  var rhtml = '<span class="k">최근 확정 신호</span>';
+  if (!rec.length) rhtml += '<span class="meta">최근 ' + c.n + '봉 내 없음</span>';
+  else rhtml += rec.map(function (r) {
+    var bar = c.bars[r[0]];
+    return '<span class="sig sig-' + r[1] + '">' + SIG_LABEL[r[1]] + '<i>' + (r[2] === 0 ? '방금' : r[2] + '봉 전') + ' · ' + fmtDate(bar[0]) + '</i></span>';
+  }).join('');
+  $('recent').innerHTML = rhtml;
+  renderTF();
+}
+function renderTF() {
+  var el = $('tfrow');
+  var map = {};
+  var p = S.phases;
+  if (p && p.symbol === S.symbol && p.exchange === S.exchange && p.items) {
+    p.items.forEach(function (x) { map[x.i] = x; });
+  }
+  if (S.chart && S.chart.symbol === S.symbol && S.chart.phase != null) {
+    map[S.chart.interval] = { i: S.chart.interval, ph: S.chart.phase, bars: S.chart.phase_bars };
+  }
+  el.innerHTML = '<span class="k">주기별 국면 (독립 계산)</span>' + ITVS.map(function (itv) {
+    var m = map[itv];
+    var cls = 'tfb' + (itv === S.interval ? ' cur' : '');
+    if (m && m.ph != null) {
+      return '<button type="button" class="' + cls + ' ph' + m.ph + '" data-tf="' + itv + '" aria-pressed="' + (itv === S.interval) + '"><b>' + ITV_SHORT[itv] + '</b>' + PH[m.ph] + '</button>';
+    }
+    return '<button type="button" class="' + cls + ' phn" data-tf="' + itv + '" aria-pressed="' + (itv === S.interval) + '"><b>' + ITV_SHORT[itv] + '</b>–</button>';
+  }).join('');
+}
+function renderStats() {
+  var c = S.chart, tb = $('stbody');
+  if (!c || c.symbol !== S.symbol) { tb.innerHTML = ''; $('statsMeta').textContent = ''; return; }
+  $('statsMeta').textContent = c.symbol + ' · ' + ITV_LABEL[c.interval] + ' ' + c.n + '봉';
+  function cell(v) { return v == null ? '<span class="dim">–</span>' : '<span class="' + pctCls(v) + '">' + fmtPct(v) + '</span>'; }
+  tb.innerHTML = SIG_ORDER.map(function (t) {
+    var s = (c.stats || {})[t] || { n: 0 };
+    var hits = [s.h5, s.h10, s.h20].map(function (x) { return x == null ? '–' : x; }).join('·');
+    var nohit = s.h5 == null && s.h10 == null && s.h20 == null;
+    return '<tr><td><span class="sig sig-' + t + '">' + SIG_LABEL[t] + '</span></td>' +
+      '<td>' + (s.n || 0) + '</td><td>' + cell(s.r5) + '</td><td>' + cell(s.r10) + '</td><td>' + cell(s.r20) + '</td>' +
+      '<td class="' + (nohit ? 'dim' : '') + '">' + hits + '</td></tr>';
+  }).join('');
+}
+function prepareChart(j) {
+  var n = j.bars.length;
+  j._phase = new Int8Array(n); j._phase.fill(-1);
+  (j.bands || []).forEach(function (b) {
+    for (var i = Math.max(0, b[0]); i <= Math.min(n - 1, b[1]); i++) j._phase[i] = b[2];
+  });
+  j._sigs = {};
+  (j.signals || []).forEach(function (s) { (j._sigs[s[0]] = j._sigs[s[0]] || []).push(s[1]); });
+  return j;
+}
+function renderHUD() {
+  var c = S.chart, el = $('hud');
+  if (!c) { el.innerHTML = ''; return; }
+  var i = S.cross.idx;
+  if (i == null || i < 0 || i >= c.bars.length) i = c.bars.length - 1;
+  var b = c.bars[i];
+  var prev = i > 0 ? c.bars[i - 1][4] : b[1];
+  var dPct = prev ? (b[4] / prev - 1) * 100 : 0;
+  var ph = c._phase[i];
+  var sigs = c._sigs[i] || [];
+  var h = '<span><b>' + esc(fmtDateTime(b[0], c.interval)) + '</b></span>';
+  h += '<span>시 <b>' + fmtNum(b[1], c.dp) + '</b></span><span>고 <b>' + fmtNum(b[2], c.dp) + '</b></span><span>저 <b>' + fmtNum(b[3], c.dp) + '</b></span>';
+  h += '<span>종 <b class="' + pctCls(dPct) + '">' + fmtNum(b[4], c.dp) + '</b> <em class="' + pctCls(dPct) + '">' + fmtPct(dPct) + '</em></span>';
+  h += '<span>거래량 <b>' + fmtVol(b[5]) + '</b></span>';
+  if (ph >= 0) h += '<span>' + ITV_SHORT[c.interval] + ' 국면 <b>' + PH[ph] + '</b></span>';
+  if (sigs.length) h += '<span>' + sigs.map(function (t) { return '<b class="c-' + t + '">' + SIG_LABEL[t] + '</b>'; }).join(' ') + '</span>';
+  if (i === c.bars.length - 1) h += '<span class="meta">진행 중 봉</span>';
+  el.innerHTML = h;
+}
+
+/* ------------------------------------------------------------------ chart canvas */
+var cv = $('cv'), cwEl = $('cw');
+var rafPending = false, drawPending = false;
+
+function palette() {
+  var dark = false;
+  try { dark = window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
+  if (dark) return {
+    text: '#F4F5F7', quiet: '#B6BAC4', grid: 'rgba(255,255,255,.08)',
+    up: '#f87171', down: '#60a5fa',
+    ph: ['rgba(234,179,8,.20)', 'rgba(34,197,94,.17)', 'rgba(251,146,60,.17)', 'rgba(248,113,113,.16)'],
+    phText: 'rgba(244,245,247,.55)',
+    e20: '#fbbf24', e50: '#60a5fa', e200: '#c084fc',
+    sig: { SC: '#fbbf24', BC: '#c084fc', EX_L: '#22d3ee', EX_H: '#f472b6', BASE: '#4ade80', UP: '#f87171', DN: '#60a5fa' },
+    cross: 'rgba(244,245,247,.55)', tag: '#F4F5F7', tagText: '#111214'
+  };
+  return {
+    text: '#111214', quiet: '#6B7078', grid: 'rgba(0,0,0,.06)',
+    up: '#cf2020', down: '#2563eb',
+    ph: ['rgba(234,179,8,.17)', 'rgba(34,197,94,.14)', 'rgba(249,115,22,.14)', 'rgba(220,38,38,.12)'],
+    phText: 'rgba(17,18,20,.52)',
+    e20: '#d97706', e50: '#2563eb', e200: '#9333ea',
+    sig: { SC: '#9a5000', BC: '#6d28d9', EX_L: '#0e7490', EX_H: '#be185d', BASE: '#166534', UP: '#b91c1c', DN: '#1d4ed8' },
+    cross: 'rgba(17,18,20,.5)', tag: '#111214', tagText: '#FFFFFF'
+  };
+}
+function viewBounds() {
+  var n = S.chart.bars.length;
+  var count = Math.max(16, Math.min(n, Math.round(S.view.count || n)));
+  var end = Math.max(count - 1, Math.min(n - 1, Math.round(S.view.end)));
+  return { start: end - count + 1, end: end, count: count };
+}
+function resetView() {
+  if (!S.chart) return;
+  var n = S.chart.bars.length;
+  var w = cwEl.clientWidth || 360;
+  var count = Math.round((w - 62) / 5.2);
+  count = Math.max(40, Math.min(n, count));
+  S.view = { count: count, end: n - 1 };
+}
+function clampView() {
+  if (!S.chart) return;
+  var n = S.chart.bars.length;
+  if (!S.view.count) { resetView(); return; }
+  S.view.count = Math.max(16, Math.min(n, S.view.count));
+  S.view.end = Math.max(S.view.count - 1, Math.min(n - 1, S.view.end));
+}
+function applyView(count, endF) {
+  if (!S.chart) return;
+  var n = S.chart.bars.length;
+  count = Math.max(16, Math.min(n, Math.round(count)));
+  var end = Math.round(endF);
+  if (end > n - 1) end = n - 1;
+  if (end < count - 1) end = count - 1;
+  S.view.count = count; S.view.end = end;
+  renderChart(); renderHUD();
+}
+function renderChart() {
+  if (rafPending) return;
+  rafPending = true;
+  requestAnimationFrame(function () { rafPending = false; draw(); });
+}
+function sigTag(t, short) {
+  if (short) return { SC: 'SC', BC: 'BC', EX_L: '↑', EX_H: '↓', BASE: 'B', UP: '▲', DN: '▼' }[t] || '';
+  return SIG_LABEL[t];
+}
+function drawTri(ctx, x, y, hw, h, pointUp) {
+  ctx.beginPath();
+  if (pointUp) { ctx.moveTo(x, y); ctx.lineTo(x - hw, y + h); ctx.lineTo(x + hw, y + h); }
+  else { ctx.moveTo(x, y); ctx.lineTo(x - hw, y - h); ctx.lineTo(x + hw, y - h); }
+  ctx.closePath(); ctx.fill();
+}
+function tagBox(ctx, x, y, text, bg, fg, center) {
+  ctx.font = '600 11px Pretendard, system-ui, sans-serif';
+  var w = ctx.measureText(text).width + 10;
+  var bx = center ? x - w / 2 : x;
+  ctx.fillStyle = bg;
+  ctx.fillRect(bx, y - 9, w, 18);
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + w / 2, y + 0.5);
+}
+
+function draw() {
+  var W = cwEl.clientWidth, H = cwEl.clientHeight;
+  if (!W || !H) return;
+  var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  var pw = Math.round(W * dpr), phh = Math.round(H * dpr);
+  if (cv.width !== pw || cv.height !== phh) { cv.width = pw; cv.height = phh; }
+  var ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  var P = palette();
+  var c = S.chart;
+  if (!c) {
+    ctx.fillStyle = P.quiet; ctx.font = '13px Pretendard, system-ui, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('데이터 불러오는 중…', W / 2, H / 2);
+    return;
+  }
+  var n = c.bars.length;
+  var padL = 6, padR = W < 420 ? 56 : 64, padT = 8, padB = 20;
+  var plotW = W - padL - padR, plotH = H - padT - padB;
+  var volH = Math.round(plotH * .18), gap = 10;
+  var priceTop = padT, priceH = plotH - volH - gap, priceBot = priceTop + priceH;
+  var volTop = priceBot + gap, volBot = padT + plotH;
+  var vb = viewBounds();
+  var start = vb.start, end = vb.end, count = vb.count;
+  var bw = plotW / count;
+  var xAt = function (i) { return padL + (i - start + 0.5) * bw; };
+
+  var lo = Infinity, hi = -Infinity, vmax = 0;
+  for (var i = start; i <= end; i++) {
+    var b = c.bars[i];
+    if (b[2] > hi) hi = b[2];
+    if (b[3] < lo) lo = b[3];
+    if (b[5] > vmax) vmax = b[5];
+  }
+  if (S.layers.ema) {
+    ['20', '50', '200'].forEach(function (k) {
+      var arr = c.ema[k]; if (!arr) return;
+      for (var j = start; j <= end; j++) { var v = arr[j]; if (v != null) { if (v > hi) hi = v; if (v < lo) lo = v; } }
+    });
+  }
+  if (!isFinite(lo) || !isFinite(hi) || hi <= lo) { hi = (hi || 1); lo = (lo || 0); if (hi <= lo) hi = lo + 1; }
+  var padP = (hi - lo) * 0.05; lo -= padP; hi += padP;
+  var yP = function (v) { return priceTop + (hi - v) / (hi - lo) * priceH; };
+
+  S.geo = { W: W, H: H, padL: padL, padR: padR, padT: padT, padB: padB, plotW: plotW, plotH: plotH,
+    priceTop: priceTop, priceH: priceH, priceBot: priceBot, volTop: volTop, volBot: volBot,
+    bw: bw, start: start, end: end, count: count, lo: lo, hi: hi };
+
+  // 4국면 배경 밴드
+  if (S.layers.phase && c.bands && c.bands.length) {
+    for (var bi = 0; bi < c.bands.length; bi++) {
+      var bnd = c.bands[bi];
+      if (bnd[1] < start || bnd[0] > end) continue;
+      var s0 = Math.max(bnd[0], start), e0 = Math.min(bnd[1], end);
+      var bx0 = padL + (s0 - start) * bw, bx1 = padL + (e0 - start + 1) * bw;
+      ctx.fillStyle = P.ph[bnd[2]] || P.ph[0];
+      ctx.fillRect(bx0, priceTop, bx1 - bx0, volBot - priceTop);
+      if (bx1 - bx0 > 34) {
+        ctx.fillStyle = P.phText;
+        ctx.font = '700 10px Pretendard, system-ui, sans-serif';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText(PH[bnd[2]] || '', bx0 + 5, priceTop + 4);
+      }
+    }
+  }
+
+  // 가격 눈금
+  var ticks = niceTicks(lo, hi, 4);
+  ctx.lineWidth = 1;
+  ctx.font = '11px Pretendard, system-ui, sans-serif';
+  for (var ti = 0; ti < ticks.length; ti++) {
+    var y = Math.round(yP(ticks[ti])) + 0.5;
+    if (y < priceTop || y > priceBot) continue;
+    ctx.strokeStyle = P.grid;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+    ctx.fillStyle = P.quiet; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(fmtAxis(ticks[ti], c.dp), padL + plotW + 5, y);
+  }
+  ctx.strokeStyle = P.grid;
+  ctx.beginPath(); ctx.moveTo(padL, Math.round(volBot) + 0.5); ctx.lineTo(padL + plotW, Math.round(volBot) + 0.5); ctx.stroke();
+
+  // EMA
+  if (S.layers.ema) {
+    var emas = [['20', P.e20], ['50', P.e50], ['200', P.e200]];
+    for (var ei = 0; ei < emas.length; ei++) {
+      var arr = c.ema[emas[ei][0]]; if (!arr) continue;
+      ctx.strokeStyle = emas[ei][1]; ctx.lineWidth = 1.4; ctx.beginPath();
+      var started = false;
+      for (var j = start; j <= end; j++) {
+        var v = arr[j]; if (v == null) { started = false; continue; }
+        var yy = yP(v);
+        if (!started) { ctx.moveTo(xAt(j), yy); started = true; } else ctx.lineTo(xAt(j), yy);
+      }
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1;
+  }
+
+  // 거래량
+  var bodyW = Math.max(1, bw * 0.62);
+  ctx.globalAlpha = .38;
+  for (var vi = start; vi <= end; vi++) {
+    var vb2 = c.bars[vi];
+    var vh = vmax > 0 ? (vb2[5] / vmax) * volH : 0;
+    if (vh < 0.5) vh = 0.5;
+    ctx.fillStyle = vb2[4] >= vb2[1] ? P.up : P.down;
+    ctx.fillRect(xAt(vi) - bodyW / 2, volBot - vh, bodyW, vh);
+  }
+  ctx.globalAlpha = 1;
+
+  // 캔들
+  for (var ci = start; ci <= end; ci++) {
+    var cb = c.bars[ci];
+    var col = cb[4] >= cb[1] ? P.up : P.down;
+    var xc = Math.round(xAt(ci)) + 0.5;
+    ctx.strokeStyle = col; ctx.fillStyle = col;
+    ctx.beginPath(); ctx.moveTo(xc, yP(cb[2])); ctx.lineTo(xc, yP(cb[3])); ctx.stroke();
+    var y1 = yP(Math.max(cb[1], cb[4])), y2 = yP(Math.min(cb[1], cb[4]));
+    var bh = Math.max(1, Math.round(y2 - y1));
+    ctx.fillRect(Math.round(xAt(ci) - bodyW / 2), Math.round(y1), Math.max(1, Math.round(bodyW)), bh);
+  }
+
+  // 신호 마커 (라벨은 겹치면 생략하고 삼각형만)
+  var placed = [];
+  var fullTag = bw >= 20;
+  var labelFont = '800 ' + (bw >= 11 ? 10 : 9) + 'px Pretendard, system-ui, sans-serif';
+  var labelH = bw >= 11 ? 11 : 10;
+  for (var si = start; si <= end; si++) {
+    var types = c._sigs[si];
+    if (!types || !types.length) continue;
+    var vis = types.filter(layerSigOn);
+    if (!vis.length) continue;
+    var sb = c.bars[si];
+    var x = xAt(si), below = 0, above = 0;
+    for (var tix = 0; tix < vis.length; tix++) {
+      var t = vis[tix];
+      var scol = P.sig[t] || P.text;
+      ctx.fillStyle = scol;
+      var isBelow = (t === 'SC' || t === 'EX_L' || t === 'BASE' || t === 'DN');
+      var y0, tag, tw, ly0, ly1, lx0, lx1;
+      if (isBelow) {
+        y0 = yP(sb[3]) + 5 + below * 15;
+        drawTri(ctx, x, y0, 3.4, 6, true);
+        below++;
+        ly0 = y0 + 7; ly1 = ly0 + labelH;
+      } else {
+        y0 = yP(sb[2]) - 5 - above * 15;
+        drawTri(ctx, x, y0, 3.4, 6, false);
+        above++;
+        ly1 = y0 - 7; ly0 = ly1 - labelH;
+      }
+      ctx.font = labelFont;
+      tag = sigTag(t, !fullTag);
+      tw = ctx.measureText(tag).width + 3;
+      lx0 = x - tw / 2; lx1 = x + tw / 2;
+      var hit = false;
+      for (var pi = 0; pi < placed.length; pi++) {
+        var pr = placed[pi];
+        if (lx0 < pr[2] && lx1 > pr[0] && ly0 < pr[3] && ly1 > pr[1]) { hit = true; break; }
+      }
+      if (!hit) {
+        placed.push([lx0, ly0, lx1, ly1]);
+        ctx.fillStyle = scol;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = isBelow ? 'top' : 'bottom';
+        ctx.fillText(tag, x, isBelow ? ly0 : ly1);
+      }
+    }
+  }
+
+  // 날짜 축
+  ctx.font = '11px Pretendard, system-ui, sans-serif';
+  ctx.fillStyle = P.quiet; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  var nLab = Math.max(2, Math.min(5, Math.floor(plotW / 86)));
+  var lastYear = null;
+  for (var k = 0; k <= nLab; k++) {
+    var idx = Math.round(start + (count - 1) * k / nLab);
+    var dd = kst(c.bars[idx][0]);
+    var lab = p2(dd.mo) + '.' + p2(dd.d);
+    if (lastYear !== dd.y) { lab = String(dd.y).slice(2) + '.' + lab; lastYear = dd.y; }
+    if (c.interval === '1h' || c.interval === '4h') lab = p2(dd.mo) + '.' + p2(dd.d) + ' ' + p2(dd.hh) + '시';
+    ctx.fillText(lab, Math.max(padL + 30, Math.min(padL + plotW - 30, xAt(idx))), volBot + 5);
+  }
+
+  // 크로스헤어
+  var cidx = S.cross.idx;
+  if (cidx != null && cidx >= start && cidx <= end) {
+    var cx = Math.round(xAt(cidx)) + 0.5;
+    ctx.strokeStyle = P.cross; ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(cx, priceTop); ctx.lineTo(cx, volBot); ctx.stroke();
+    if (S.cross.y != null && S.cross.y >= priceTop && S.cross.y <= priceBot) {
+      var cy = Math.round(S.cross.y) + 0.5;
+      ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(padL + plotW, cy); ctx.stroke();
+      ctx.setLineDash([]);
+      var pv = hi - (cy - priceTop) / priceH * (hi - lo);
+      tagBox(ctx, padL + plotW + 4, cy, fmtAxis(pv, c.dp), P.tag, P.tagText, false);
+    }
+    ctx.setLineDash([]);
+    var d2 = kst(c.bars[cidx][0]);
+    var lab2 = (c.interval === '1h' || c.interval === '4h')
+      ? p2(d2.mo) + '.' + p2(d2.d) + ' ' + p2(d2.hh) + ':' + p2(d2.mm)
+      : d2.y + '.' + p2(d2.mo) + '.' + p2(d2.d);
+    tagBox(ctx, Math.max(padL + 34, Math.min(padL + plotW - 34, cx)), volBot + 11, lab2, P.tag, P.tagText, true);
+  }
+}
+
+/* ------------------------------------------------------------------ chart interaction */
+var pointers = {};
+var gesture = null;
+
+function localXY(e) { var r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+function idxAtX(lx) {
+  var g = S.geo; if (!g) return null;
+  var i = g.start + Math.floor((lx - g.padL) / g.bw);
+  return Math.max(g.start, Math.min(g.end, i));
+}
+function setCrossAt(lx, ly) {
+  var g = S.geo; if (!g || !S.chart) return;
+  S.cross.idx = idxAtX(lx);
+  S.cross.y = (ly >= g.priceTop && ly <= g.priceBot) ? ly : null;
+  renderChart(); renderHUD();
+}
+function zoomBy(f, frac) {
+  var g = S.geo; if (!g || !S.chart) return;
+  if (frac == null) frac = 0.5;
+  var lx = g.padL + g.plotW * frac;
+  var anchor = g.start + (lx - g.padL) / g.bw;
+  var count = Math.round(S.view.count * f);
+  count = Math.max(16, Math.min(S.chart.bars.length, count));
+  if (count === S.view.count) return;
+  var nbw = g.plotW / count;
+  var startF = anchor - (lx - g.padL) / nbw;
+  applyView(count, startF + count - 1);
+}
+function panBy(delta) {
+  if (!S.chart) return;
+  applyView(S.view.count, S.view.end + delta);
+}
+function startPinch() {
+  var ids = Object.keys(pointers); if (ids.length < 2) return;
+  var a = pointers[ids[0]], b = pointers[ids[1]];
+  var g = S.geo; if (!g) return;
+  var r = cv.getBoundingClientRect();
+  var mx = (a.x + b.x) / 2 - r.left;
+  gesture = {
+    type: 'pinch',
+    d0: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    count0: S.view.count,
+    anchor: g.start + (mx - g.padL) / g.bw
+  };
+}
+function updatePinch() {
+  var ids = Object.keys(pointers); if (ids.length < 2 || !gesture || gesture.type !== 'pinch') return;
+  var a = pointers[ids[0]], b = pointers[ids[1]];
+  var g = S.geo; if (!g || !S.chart) return;
+  var r = cv.getBoundingClientRect();
+  var d = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  var mx = (a.x + b.x) / 2 - r.left;
+  var count = Math.round(gesture.count0 * gesture.d0 / d);
+  count = Math.max(16, Math.min(S.chart.bars.length, count));
+  var nbw = g.plotW / count;
+  var startF = gesture.anchor - (mx - g.padL) / nbw;
+  applyView(count, startF + count - 1);
+}
+function bindCanvas() {
+  cv.addEventListener('pointerdown', function (e) {
+    if (!S.chart) return;
+    e.preventDefault();
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    var ids = Object.keys(pointers);
+    if (ids.length === 1) {
+      gesture = { type: 'cross' };
+      var p = localXY(e); setCrossAt(p.x, p.y);
+    } else if (ids.length === 2) {
+      startPinch();
+    }
+  });
+  cv.addEventListener('pointermove', function (e) {
+    if (!S.chart) return;
+    if (pointers[e.pointerId]) {
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(pointers);
+      if (ids.length === 1 && gesture && gesture.type === 'cross') {
+        var p = localXY(e); setCrossAt(p.x, p.y);
+      } else if (ids.length === 2 && gesture && gesture.type === 'pinch') {
+        updatePinch();
+      }
+    } else if (e.pointerType === 'mouse') {
+      var pm = localXY(e); setCrossAt(pm.x, pm.y);
+    }
+  });
+  function endPointer(e) {
+    if (pointers[e.pointerId]) delete pointers[e.pointerId];
+    var ids = Object.keys(pointers);
+    if (ids.length === 1 && gesture && gesture.type === 'pinch') gesture = { type: 'cross' };
+    if (ids.length === 0) gesture = null;
+  }
+  cv.addEventListener('pointerup', endPointer);
+  cv.addEventListener('pointercancel', endPointer);
+  cv.addEventListener('pointerleave', function (e) {
+    if (e.pointerType === 'mouse' && Object.keys(pointers).length === 0) {
+      S.cross.idx = null; S.cross.y = null; renderChart(); renderHUD();
+    }
+  });
+  cv.addEventListener('wheel', function (e) {
+    if (!S.chart || !S.geo) return;
+    e.preventDefault();
+    var r = cv.getBoundingClientRect();
+    var lx = e.clientX - r.left;
+    var frac = Math.max(0, Math.min(1, (lx - S.geo.padL) / S.geo.plotW));
+    zoomBy(e.deltaY > 0 ? 1.18 : 0.85, frac);
+  }, { passive: false });
+}
+
+/* ------------------------------------------------------------------ data */
+function fetchJSON(path) {
+  return fetch(path, { headers: { 'Accept': 'application/json' }, cache: 'no-store' }).then(function (r) {
+    return r.json().catch(function () { return null; }).then(function (j) {
+      if (!r.ok || !j || j.error) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      return j;
+    });
+  });
+}
+function handleMeta(j) {
+  if (j && j.notice) showNotice(j.notice, false);
+  if (j && j.exchange && j.exchange !== S.exchange && j.requested_exchange === S.exchange) {
+    S.exchange = j.exchange; lsSet('pref_exchange', S.exchange);
+    renderSegs(); renderFavs();
+    return true;
+  }
+  return false;
+}
+function loadChart(reset) {
+  var token = ++S.token;
+  document.body.classList.add('loading');
+  var qs = 'api/chart?exchange=' + encodeURIComponent(S.exchange) + '&symbol=' + encodeURIComponent(S.symbol) +
+    '&interval=' + encodeURIComponent(S.interval) + '&limit=' + S.range;
+  return fetchJSON(qs).then(function (j) {
+    if (token !== S.token) return;
+    var changed = handleMeta(j);
+    S.chart = prepareChart(j); S.chartAt = Date.now();
+    if (reset !== false || changed || !S.view.count) resetView(); else clampView();
+    renderSummary(); renderStats(); renderHUD(); renderChart(); renderScanList(); renderFavs();
+    if (changed) { loadScanner(); loadPhases(); }
+  }).catch(function (e) {
+    if (token !== S.token) return;
+    showNotice('차트를 불러오지 못했습니다: ' + e.message, true);
+  }).then(function () {
+    if (token === S.token) document.body.classList.remove('loading');
+  });
+}
+function loadScanner() {
+  var token = ++S.scanToken;
+  var qs = 'api/scanner?exchange=' + encodeURIComponent(S.exchange) + '&interval=' + encodeURIComponent(S.interval);
+  return fetchJSON(qs).then(function (j) {
+    if (token !== S.scanToken) return;
+    var changed = handleMeta(j);
+    S.scanner = j; S.scanAt = Date.now();
+    renderStrip(); renderScanList();
+    if (changed) loadChart(true);
+  }).catch(function (e) {
+    if (token !== S.scanToken) return;
+    showNotice('스캐너를 불러오지 못했습니다: ' + e.message, true);
+  });
+}
+function loadPhases() {
+  var token = ++S.phaseToken;
+  var qs = 'api/phases?exchange=' + encodeURIComponent(S.exchange) + '&symbol=' + encodeURIComponent(S.symbol);
+  return fetchJSON(qs).then(function (j) {
+    if (token !== S.phaseToken) return;
+    if (j.exchange !== S.exchange || j.symbol !== S.symbol) return;
+    S.phases = j; S.phaseAt = Date.now();
+    renderTF();
+  }).catch(function () {});
+}
+
+/* ------------------------------------------------------------------ actions */
+function isNarrow() { try { return window.matchMedia('(max-width: 899px)').matches; } catch (e) { return true; } }
+function setMobileTab(t) {
+  document.body.dataset.mtab = t;
+  try { sessionStorage.setItem('mtab', t); } catch (e) {}
+  renderSegs();
+  if (t === 'chart') renderChart();
+}
+function selectSymbol(sym) {
+  sym = String(sym || '').trim().toUpperCase();
+  if (!sym) return;
+  if (sym === S.symbol && S.chart) { setMobileTab('chart'); return; }
+  S.symbol = sym; lsSet('pref_symbol', sym);
+  S.cross.idx = null; S.cross.y = null;
+  S.phases = null; S.chart = null;
+  setMobileTab('chart');
+  renderFavs(); renderScanList(); renderSummary(); renderStats(); renderHUD(); renderChart();
+  loadChart(true); loadPhases();
+  if (isNarrow()) { try { window.scrollTo(0, 0); } catch (e) {} }
+}
+function setExchange(ex) {
+  if (ex === S.exchange || (ex !== 'binance' && ex !== 'bybit')) return;
+  S.exchange = ex; lsSet('pref_exchange', ex);
+  S.chart = null; S.scanner = null; S.phases = null; S.filter = 'all';
+  S.cross.idx = null; S.cross.y = null;
+  renderSegs(); renderFavs(); renderFilters(); renderStrip(); renderScanList();
+  renderSummary(); renderStats(); renderHUD(); renderChart();
+  loadScanner(); loadPhases(); loadChart(true);
+}
+function setInterval_(itv) {
+  if (ITVS.indexOf(itv) < 0 || itv === S.interval) return;
+  S.interval = itv; lsSet('pref_interval', itv);
+  S.chart = null; S.scanner = null;
+  S.cross.idx = null; S.cross.y = null;
+  renderSegs(); renderStrip(); renderScanList(); renderFavs();
+  renderSummary(); renderStats(); renderHUD(); renderChart();
+  loadChart(true); loadScanner();
+  if (isNarrow()) setMobileTab('chart');
+}
+function setRange(r) {
+  if (r === S.range) return;
+  S.range = r; lsSet('pref_range', r);
+  S.chart = null; S.cross.idx = null; S.cross.y = null;
+  renderSegs(); renderSummary(); renderStats(); renderHUD(); renderChart();
+  loadChart(true);
+}
+
+/* ------------------------------------------------------------------ search */
+var searchTimer = null, searchSeq = 0;
+function bindSearch() {
+  var q = $('q'), drop = $('drop');
+  q.addEventListener('input', function () {
+    var val = q.value.trim();
+    clearTimeout(searchTimer);
+    if (!val) { drop.hidden = true; drop.innerHTML = ''; return; }
+    searchTimer = setTimeout(function () {
+      var seq = ++searchSeq;
+      fetchJSON('api/symbols?exchange=' + encodeURIComponent(S.exchange) + '&q=' + encodeURIComponent(val)).then(function (j) {
+        if (seq !== searchSeq) return;
+        handleMeta(j);
+        var res = j.results || [];
+        if (!res.length) drop.innerHTML = '<p class="empty">검색 결과 없음</p>';
+        else drop.innerHTML = res.slice(0, 24).map(function (s) { return '<button type="button" data-sym="' + esc(s) + '">' + esc(s) + '</button>'; }).join('');
+        drop.hidden = false;
+      }).catch(function () { drop.hidden = true; });
+    }, 160);
+  });
+  q.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      var first = drop.querySelector('button[data-sym]');
+      if (first) pickSearch(first.dataset.sym);
+      else if (q.value.trim()) pickSearch(q.value.trim().toUpperCase());
+    } else if (e.key === 'Escape') { drop.hidden = true; }
+  });
+  drop.addEventListener('click', function (e) { var b = e.target.closest('button[data-sym]'); if (b) pickSearch(b.dataset.sym); });
+  document.addEventListener('click', function (e) { if (!e.target.closest('.search')) drop.hidden = true; });
+  function pickSearch(sym) { q.value = ''; drop.hidden = true; q.blur(); selectSymbol(sym); }
+}
+
+/* ------------------------------------------------------------------ bind + boot */
+function bindEvents() {
+  $('exSeg').addEventListener('click', function (e) { var b = e.target.closest('button[data-ex]'); if (b) setExchange(b.dataset.ex); });
+  $('itvSeg').addEventListener('click', function (e) { var b = e.target.closest('button[data-itv]'); if (b) setInterval_(b.dataset.itv); });
+  $('rangeSeg').addEventListener('click', function (e) { var b = e.target.closest('button[data-r]'); if (b) setRange(Number(b.dataset.r)); });
+  $('mtabs').addEventListener('click', function (e) { var b = e.target.closest('button[data-mtab]'); if (b) setMobileTab(b.dataset.mtab); });
+  $('layers').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-layer]'); if (!b) return;
+    var k = b.dataset.layer;
+    S.layers[k] = !S.layers[k];
+    lsSet('layer_' + k, S.layers[k] ? '1' : '0');
+    renderLayers(); renderChart();
+  });
+  $('filters').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-f]'); if (!b) return;
+    S.filter = b.dataset.f; renderFilters(); renderScanList();
+  });
+  document.querySelector('.strip').addEventListener('click', function (e) {
+    var b = e.target.closest('.pchip'); if (!b) return;
+    S.filter = b.dataset.pf === 'hot' ? 'hot' : 'phase:' + b.dataset.pf;
+    renderFilters(); renderScanList();
+    if (isNarrow()) setMobileTab('scan');
+  });
+  $('slist').addEventListener('click', function (e) { var r = e.target.closest('.row[data-sym]'); if (r) selectSymbol(r.dataset.sym); });
+  $('favs').addEventListener('click', function (e) { var b = e.target.closest('.fchip[data-sym]'); if (b) selectSymbol(b.dataset.sym); });
+  $('favBtn').addEventListener('click', toggleFav);
+  $('tfrow').addEventListener('click', function (e) { var b = e.target.closest('.tfb[data-tf]'); if (b) setInterval_(b.dataset.tf); });
+  $('noticeX').addEventListener('click', function () { showNotice(null); });
+  $('zoomIn').addEventListener('click', function () { zoomBy(0.72, 0.5); });
+  $('zoomOut').addEventListener('click', function () { zoomBy(1.38, 0.5); });
+  $('panL').addEventListener('click', function () { panBy(-Math.max(1, Math.round(S.view.count * 0.33))); });
+  $('panR').addEventListener('click', function () { panBy(Math.max(1, Math.round(S.view.count * 0.33))); });
+  $('toLatest').addEventListener('click', function () { if (S.chart) applyView(S.view.count, S.chart.bars.length - 1); });
+
+  bindCanvas();
+  bindSearch();
+
+  if (window.ResizeObserver) { new ResizeObserver(function () { renderChart(); }).observe(cwEl); }
+  else { window.addEventListener('resize', renderChart); }
+  try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderChart); } catch (e) {}
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - S.scanAt > 30000) loadScanner();
+    if (Date.now() - S.chartAt > 60000) loadChart(false);
+    if (S.chart && Date.now() - S.phaseAt > 60000) loadPhases();
+  });
+}
+
+function boot() {
+  var ex = lsGet('pref_exchange'); S.exchange = (ex === 'bybit' || ex === 'binance') ? ex : 'binance';
+  var itv = lsGet('pref_interval'); S.interval = ITVS.indexOf(itv) >= 0 ? itv : '1d';
+  var rg = parseInt(lsGet('pref_range') || '', 10); S.range = (rg === 180 || rg === 240 || rg === 365) ? rg : 240;
+  S.symbol = (lsGet('pref_symbol') || 'BTCUSDT').toUpperCase();
+  LAYER_DEFS.forEach(function (d) { S.layers[d[0]] = lsGet('layer_' + d[0]) === '0' ? false : true; });
+  var mt = null; try { mt = sessionStorage.getItem('mtab'); } catch (e) {}
+  document.body.dataset.mtab = (mt === 'scan') ? 'scan' : 'chart';
+
+  bindEvents();
+  renderSegs(); renderLayers(); renderFilters(); renderFavs();
+
+  var chartUsed = false, scanUsed = false, phasesUsed = false;
+  if (INIT) {
+    if (INIT.scanner && INIT.scanner.exchange === S.exchange && INIT.scanner.interval === S.interval) {
+      S.scanner = INIT.scanner; S.scanAt = Date.now(); scanUsed = true;
+    }
+    if (INIT.chart && INIT.chart.exchange === S.exchange && INIT.chart.symbol === S.symbol &&
+        INIT.chart.interval === S.interval && INIT.chart.limit === S.range) {
+      S.chart = prepareChart(INIT.chart); S.chartAt = Date.now(); chartUsed = true;
+    }
+    if (INIT.phases && INIT.phases.exchange === S.exchange && INIT.phases.symbol === S.symbol) {
+      S.phases = INIT.phases; S.phaseAt = Date.now(); phasesUsed = true;
+    }
+    if (INIT.chart && INIT.chart.notice) showNotice(INIT.chart.notice, false);
+    else if (INIT.scanner && INIT.scanner.notice) showNotice(INIT.scanner.notice, false);
+  }
+  if (chartUsed) resetView();
+  renderStrip(); renderScanList(); renderSummary(); renderStats(); renderHUD(); renderChart();
+
+  if (!chartUsed) loadChart(true);
+  if (!scanUsed) loadScanner();
+  if (!phasesUsed) loadPhases();
+}
+
+boot();
+})();
+</script>
+<script>
+/* PWA Service Worker 등록 (HTTPS 또는 localhost 에서만 동작, LAN HTTP 에서는 조용히 넘어감) */
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
