@@ -44,8 +44,9 @@ WARMUP_BARS = 210           # EMA200·신호 계산용 워밍업 봉 수
 PHASE_WARMUP_BARS = 60      # 국면(phase) 계산 최소 워밍업 봉 수 — 타임프레임마다 '그 봉 수만큼'의 자기 봉 사용
 MAX_LIMIT = 365
 MIN_LIMIT = 60
-VALID_INTERVALS = ("1h", "4h", "1d", "1w")
-INTERVAL_LABEL = {"1h": "1시간봉", "4h": "4시간봉", "1d": "일봉", "1w": "주봉"}
+VALID_INTERVALS = ("1h", "4h", "1d", "1w")          # 국면 배지·스캐너 4주기
+CHART_INTERVALS = ("15m", "1h", "4h", "1d", "1w")     # 차트 뷰 선택 가능(15m은 차트 전용)
+INTERVAL_LABEL = {"15m": "15분봉", "1h": "1시간봉", "4h": "4시간봉", "1d": "일봉", "1w": "주봉"}
 SCAN_TOP_N = 24
 SCAN_TTL = 40               # 스캐너 캐시(초)
 CHART_TTL = 15              # 차트 캐시(초)
@@ -68,9 +69,9 @@ MAJORS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT", "AD
           "HBARUSDT", "VETUSDT", "INJUSDT", "SEIUSDT", "POLUSDT", "ALGOUSDT", "RENDERUSDT", "FETUSDT",
           "CRVUSDT", "LDOUSDT", "JUPUSDT", "TIAUSDT", "ORDIUSDT", "WIFUSDT", "BONKUSDT", "FLOKIUSDT"]
 
-INTERVAL_MS = {"1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
-BYBIT_INTERVAL = {"1h": "60", "4h": "240", "1d": "D", "1w": "W"}
-BARS_PER_DAY = {"1h": 24, "4h": 6, "1d": 1, "1w": None}
+INTERVAL_MS = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000, "1w": 604_800_000}
+BYBIT_INTERVAL = {"15m": "15", "1h": "60", "4h": "240", "1d": "D", "1w": "W"}
+BARS_PER_DAY = {"15m": 96, "1h": 24, "4h": 6, "1d": 1, "1w": None}
 
 
 class SourceError(Exception):
@@ -693,6 +694,448 @@ def compute_stats(bars, sigs, start, end_closed):
 
 
 # ---------------------------------------------------------------------------
+# 5대 지표 (S/R Breaks · MSB/OB · WaveTrend · UT Bot · ICT Killzones)
+#   모두 '그 봉의 종가까지' 데이터만 사용 → 리페인팅 없음
+# ---------------------------------------------------------------------------
+try:
+    import datetime
+    from zoneinfo import ZoneInfo
+    NY_TZ = ZoneInfo("America/New_York")
+except Exception:  # tzdata 없는 환경 대비
+    NY_TZ = None
+
+IND_PARAMS = {
+    "15m": {"sr_left": 10, "sr_right": 10, "msb_piv": 5, "ut_atr": 10, "ut_key": 1.0},
+    "1h":  {"sr_left": 15, "sr_right": 15, "msb_piv": 5, "ut_atr": 10, "ut_key": 1.0},
+    "4h":  {"sr_left": 15, "sr_right": 15, "msb_piv": 5, "ut_atr": 10, "ut_key": 1.0},
+    "1d":  {"sr_left": 12, "sr_right": 12, "msb_piv": 4, "ut_atr": 10, "ut_key": 1.0},
+    "1w":  {"sr_left": 8,  "sr_right": 8,  "msb_piv": 3, "ut_atr": 10, "ut_key": 1.0},
+}
+SR_VO_TH = 20.0             # Volume Oscillator 필터(%) — LuxAlgo 기본 20%
+SR_MAX_ACTIVE = 8           # 한쪽(저항/지지)에 동시에 살아 있는 수평선 최대 개수
+MSB_MAX_BOXES = 5           # 동시에 유지하는 OB/BB 박스 최대 개수 (차트 과밀 방지)
+MSB_BREAKER_MAX_BARS = 60   # 브레이커로 뒤집힌 뒤 연장하는 최대 봉 수
+MSB_OB_MAX_BARS = 30        # OB가 깨지지 않아도 연장을 멈추는 최대 봉 수 (과밀 방지)
+ICT_SESSIONS = [
+    # (키, 라벨, 뉴욕 현지 시작(분), 종료(분)) — 표준 ICT 세션
+    ("asia", "아시아", 20 * 60, 24 * 60),
+    ("london", "런던", 2 * 60, 5 * 60),
+    ("ny_am", "뉴욕 오전", 8 * 60 + 30, 11 * 60),
+    ("ny_pm", "뉴욕 오후", 13 * 60 + 30, 16 * 60),
+]
+ICT_KEYS = [s[0] for s in ICT_SESSIONS]
+ICT_MEANINGFUL = ("15m", "1h", "4h")   # 일봉·주봉에서는 세션 박스 무의미
+
+
+def _pivot_high(H, i, left, right):
+    """i번째 봉이 좌우 left/right 봉보다 엄격히 높은 고점(오른쪽 동률 허용) — i+right 봉 마감 시 확정."""
+    n = len(H)
+    if i - left < 0 or i + right >= n:
+        return False
+    v = H[i]
+    for j in range(i - left, i):
+        if H[j] >= v:
+            return False
+    for j in range(i + 1, i + right + 1):
+        if H[j] > v:
+            return False
+    return True
+
+
+def _pivot_low(L, i, left, right):
+    n = len(L)
+    if i - left < 0 or i + right >= n:
+        return False
+    v = L[i]
+    for j in range(i - left, i):
+        if L[j] <= v:
+            return False
+    for j in range(i + 1, i + right + 1):
+        if L[j] < v:
+            return False
+    return True
+
+
+def compute_sr_breaks(bars, left=15, right=15, vo_th=SR_VO_TH):
+    """LuxAlgo Support and Resistance Levels with Breaks.
+    - 좌우 피벗 고점/저점을 (i+right) 봉 마감에 확정 → 확정 시점부터 수평선.
+    - Volume Oscillator (EMA5-EMA10)/EMA10*100 이 +20% 초과 상향 돌파(종가 교차)면 상향 B,
+      -20% 미만 하향 이탈이면 하향 B."""
+    n = len(bars)
+    if n == 0:
+        return {"levels": [], "breaks": [], "left": left, "right": right, "vo_th": vo_th}
+    H = [b[2] for b in bars]
+    L = [b[3] for b in bars]
+    C = [b[4] for b in bars]
+    V = [b[5] for b in bars]
+    e5 = ema_series(V, 5)
+    e10 = ema_series(V, 10)
+    vo = [None] * n
+    for i in range(n):
+        if e5[i] is not None and e10[i] is not None and e10[i] > 0:
+            vo[i] = (e5[i] - e10[i]) / e10[i] * 100.0
+    levels = []
+    breaks = []
+    active = {"R": [], "S": []}
+
+    def _add(kind, i, t):
+        lv = {"kind": kind, "price": H[i] if kind == "R" else L[i], "pidx": i,
+              "t0": t, "t1": n - 1, "broken": False, "bidx": None}
+        levels.append(lv)
+        lst = active[kind]
+        lst.append(lv)
+        while len(lst) > SR_MAX_ACTIVE:
+            old = lst.pop(0)
+            old["t1"] = t
+
+    for t in range(n):
+        i = t - right
+        if i - left >= 0:
+            if _pivot_high(H, i, left, right):
+                _add("R", i, t)
+            if _pivot_low(L, i, left, right):
+                _add("S", i, t)
+        if t < 1 or vo[t] is None:
+            continue
+        c = C[t]
+        pc = C[t - 1]
+        v_ = vo[t]
+        if v_ > vo_th:
+            for lv in list(active["R"]):
+                if pc <= lv["price"] < c:
+                    lv["broken"] = True
+                    lv["bidx"] = t
+                    lv["t1"] = t
+                    active["R"].remove(lv)
+                    breaks.append([t, 1, lv["price"]])
+        if v_ < -vo_th:
+            for lv in list(active["S"]):
+                if pc >= lv["price"] > c:
+                    lv["broken"] = True
+                    lv["bidx"] = t
+                    lv["t1"] = t
+                    active["S"].remove(lv)
+                    breaks.append([t, -1, lv["price"]])
+    return {"levels": levels, "breaks": breaks, "left": left, "right": right, "vo_th": vo_th}
+
+
+def compute_msb_ob(bars, piv=5):
+    """EmreKb Market Structure Break & Order Block (확정형 피벗, 리페인팅 없음).
+    - 확정 스윙 고점/저점을 종가로 돌파/이탈하면 MSB(↑/↓).
+    - 돌파 직전 마지막 반대 캔들의 고/저가가 OB(Bu-OB/Be-OB)로 연장.
+    - OB가 반대로 깨지면 Breaker Block(BB↓/BB↑)으로 뒤집혀 연장(최대 MSB_BREAKER_MAX_BARS봉).
+    반환 code: 0 Bu-OB, 1 Be-OB, 2 BB↓(실패한 상승 OB), 3 BB↑(실패한 하락 OB)."""
+    n = len(bars)
+    if n == 0:
+        return {"msb": [], "obs": [], "piv": piv}
+    O = [b[1] for b in bars]
+    H = [b[2] for b in bars]
+    L = [b[3] for b in bars]
+    C = [b[4] for b in bars]
+    msb = []
+    segments = []
+    obs = []
+    swing_h = None
+    swing_l = None
+
+    def _close_box(box):
+        if box["flip"] is None:
+            if box["t1"] > box["t0"]:
+                segments.append([box["t0"], box["t1"], box["hi"], box["lo"], box["code"], box["src"]])
+        else:
+            if box["flip"] - 1 > box["t0"]:
+                segments.append([box["t0"], box["flip"] - 1, box["hi"], box["lo"], box["code"], box["src"]])
+            bb = 2 if box["code"] == 0 else 3
+            if box["t1"] > box["flip"]:
+                segments.append([box["flip"], box["t1"], box["hi"], box["lo"], bb, box["src"]])
+
+    def _push(code, src, t):
+        box = {"t0": t, "hi": H[src], "lo": L[src], "code": code, "src": src, "flip": None, "t1": n - 1}
+        obs.append(box)
+        while len(obs) > MSB_MAX_BOXES:
+            old = obs.pop(0)
+            old["t1"] = t
+            _close_box(old)
+
+    for t in range(n):
+        i = t - piv
+        if i - piv >= 0:
+            if _pivot_high(H, i, piv, piv):
+                swing_h = (i, H[i])
+            if _pivot_low(L, i, piv, piv):
+                swing_l = (i, L[i])
+        if t < 1:
+            continue
+        c = C[t]
+        pc = C[t - 1]
+        for box in list(obs):
+            if box["flip"] is None:
+                if box["code"] == 0 and c < box["lo"]:
+                    box["flip"] = t
+                elif box["code"] == 1 and c > box["hi"]:
+                    box["flip"] = t
+                elif t - box["t0"] > MSB_OB_MAX_BARS:
+                    box["t1"] = t
+                    obs.remove(box)
+                    _close_box(box)
+            else:
+                invalid = (t - box["flip"] > MSB_BREAKER_MAX_BARS
+                           or (box["code"] == 0 and c > box["hi"])
+                           or (box["code"] == 1 and c < box["lo"]))
+                if invalid:
+                    box["t1"] = t
+                    obs.remove(box)
+                    _close_box(box)
+        if swing_h is not None and pc <= swing_h[1] < c:
+            msb.append([t, 1, swing_h[1]])
+            src = None
+            for j in range(t - 1, max(-1, t - 15), -1):
+                if C[j] < O[j]:
+                    src = j
+                    break
+            if src is None:
+                src = t - 1
+            _push(0, src, t)
+            swing_h = None
+        if swing_l is not None and pc >= swing_l[1] > c:
+            msb.append([t, -1, swing_l[1]])
+            src = None
+            for j in range(t - 1, max(-1, t - 15), -1):
+                if C[j] > O[j]:
+                    src = j
+                    break
+            if src is None:
+                src = t - 1
+            _push(1, src, t)
+            swing_l = None
+    for box in obs:
+        box["t1"] = n - 1
+        _close_box(box)
+    segments.sort(key=lambda s: (s[0], s[4], s[1]))
+    return {"msb": msb, "obs": segments, "piv": piv}
+
+
+def compute_wavetrend(bars, n1=10, n2=21):
+    """LazyBear WaveTrend Oscillator.
+    hlc3 → esa=EMA(hlc3,n1), d=EMA(|hlc3-esa|,n1), ci=(hlc3-esa)/(0.015*d), wt1=EMA(ci,n2), wt2=SMA(wt1,4)."""
+    n = len(bars)
+    wt1 = [None] * n
+    wt2 = [None] * n
+    if n == 0:
+        return {"wt1": wt1, "wt2": wt2, "cross": [], "n1": n1, "n2": n2}
+    hlc3 = [(b[2] + b[3] + b[4]) / 3.0 for b in bars]
+    esa = ema_series(hlc3, n1)
+    off = n1 - 1
+    dev = [abs(hlc3[i] - esa[i]) for i in range(off, n)]
+    dser = ema_series(dev, n1)
+    ci = [None] * n
+    for k, v in enumerate(dser):
+        if v is None:
+            continue
+        i = off + k
+        ci[i] = 0.0 if v == 0 else (hlc3[i] - esa[i]) / (0.015 * v)
+    first = next((i for i in range(n) if ci[i] is not None), None)
+    if first is not None:
+        tci = ema_series([ci[i] for i in range(first, n)], n2)
+        for k, v in enumerate(tci):
+            wt1[first + k] = v
+    first1 = next((i for i in range(n) if wt1[i] is not None), None)
+    if first1 is not None:
+        s4 = sma_series(wt1[first1:], 4)
+        for k, v in enumerate(s4):
+            wt2[first1 + k] = v
+    cross = []
+    for i in range(1, n):
+        a0, b0, a1, b1 = wt1[i - 1], wt2[i - 1], wt1[i], wt2[i]
+        if a0 is None or b0 is None or a1 is None or b1 is None:
+            continue
+        if a0 <= b0 and a1 > b1:
+            cross.append([i, 1, 1 if a1 <= -53 else 0])
+        elif a0 >= b0 and a1 < b1:
+            cross.append([i, -1, 1 if a1 >= 53 else 0])
+    return {"wt1": wt1, "wt2": wt2, "cross": cross, "n1": n1, "n2": n2}
+
+
+def compute_ut_bot(bars, atr_period=10, key=1.0):
+    """QuantNomad UT Bot Alerts — ATR(10)*key 트레일링 스톱 + Heikin Ashi 종가 옵션.
+    종가 기준(stop/sig)과 하이킨아시 종가 기준(stop_ha/sig_ha)을 모두 계산."""
+    n = len(bars)
+    if n == 0:
+        return {"stop": [], "stop_ha": [], "sig": [], "sig_ha": [], "key": key, "atr": atr_period}
+    O = [b[1] for b in bars]
+    H = [b[2] for b in bars]
+    L = [b[3] for b in bars]
+    C = [b[4] for b in bars]
+    atr, _tr = atr_series(H, L, C, atr_period)
+    ha_close = [(O[i] + H[i] + L[i] + C[i]) / 4.0 for i in range(n)]
+
+    def _run(src):
+        stop = [None] * n
+        sig = []
+        prev_pos = None
+        for i in range(n):
+            if atr[i] is None:
+                continue
+            nloss = key * atr[i]
+            if i == 0 or stop[i - 1] is None:
+                stop[i] = src[i] - nloss
+            else:
+                prev = stop[i - 1]
+                if src[i] > prev and src[i - 1] > prev:
+                    stop[i] = max(prev, src[i] - nloss)
+                elif src[i] < prev and src[i - 1] < prev:
+                    stop[i] = min(prev, src[i] + nloss)
+                elif src[i] > prev:
+                    stop[i] = src[i] - nloss
+                else:
+                    stop[i] = src[i] + nloss
+            pos = 1 if src[i] > stop[i] else -1
+            if prev_pos is not None and pos != prev_pos:
+                sig.append([i, pos])
+            prev_pos = pos
+        return stop, sig
+
+    stop_c, sig_c = _run(C)
+    stop_h, sig_h = _run(ha_close)
+    return {"stop": stop_c, "stop_ha": stop_h, "sig": sig_c, "sig_ha": sig_h, "key": key, "atr": atr_period}
+
+
+def _ny_local_ms(d, minute_of_day):
+    """뉴욕 현지 날짜 d + 분(minute_of_day)의 UTC epoch ms (서머타임 자동 반영)."""
+    if minute_of_day >= 1440:
+        d = d + datetime.timedelta(days=1)
+        minute_of_day -= 1440
+    hh, mm = divmod(int(minute_of_day), 60)
+    return int(datetime.datetime(d.year, d.month, d.day, hh, mm, tzinfo=NY_TZ).timestamp() * 1000)
+
+
+def _ict_occurrences(t_lo_ms, t_hi_ms):
+    """[t_lo, t_hi) 구간에 걸치는 뉴욕 세션 (키, 라벨, 시작ms, 종료ms, 날짜) 목록."""
+    out = []
+    if NY_TZ is None:
+        return out
+    d0 = datetime.datetime.fromtimestamp(t_lo_ms / 1000.0, tz=NY_TZ).date() - datetime.timedelta(days=1)
+    d1 = datetime.datetime.fromtimestamp(t_hi_ms / 1000.0, tz=NY_TZ).date() + datetime.timedelta(days=1)
+    d = d0
+    while d <= d1:
+        for key, label, sm, em in ICT_SESSIONS:
+            s_ms = _ny_local_ms(d, sm)
+            e_ms = _ny_local_ms(d, em)
+            if e_ms > t_lo_ms and s_ms < t_hi_ms:
+                out.append((key, label, s_ms, e_ms, d.isoformat()))
+        d += datetime.timedelta(days=1)
+    return out
+
+
+def compute_ict_killzones(bars, interval_ms, meaningful=True):
+    """LuxAlgo ICT Killzones — 뉴욕 시간(서머타임 자동) 표준 세션 배경 박스 + 세션 고/저 연장.
+    봉을 세션과 가장 많이 겹치는 세션에 배정(인과적). meaningful=False(일봉·주봉)면 빈 목록."""
+    n = len(bars)
+    res = {"zones": [], "meaningful": bool(meaningful), "tz": "America/New_York",
+           "sessions": [[k, l] for k, l, _, _ in ICT_SESSIONS]}
+    if not meaningful or NY_TZ is None or n == 0:
+        return res
+    groups = {}
+    order = []
+    for i, b in enumerate(bars):
+        t0 = b[0]
+        t1 = t0 + interval_ms
+        best = None
+        best_ov = 0
+        for key, label, s_ms, e_ms, dstr in _ict_occurrences(t0, t1):
+            ov = min(t1, e_ms) - max(t0, s_ms)
+            if ov > best_ov:
+                best_ov = ov
+                best = (key, dstr)
+        if best is None:
+            continue
+        gk = best
+        g = groups.get(gk)
+        if g is None:
+            g = {"s": best[0], "t0": i, "t1": i, "hi": b[2], "lo": b[3]}
+            groups[gk] = g
+            order.append(g)
+        else:
+            g["t1"] = i
+            if b[2] > g["hi"]:
+                g["hi"] = b[2]
+            if b[3] < g["lo"]:
+                g["lo"] = b[3]
+    order.sort(key=lambda g: g["t0"])
+    last_by_s = {}
+    for g in order:
+        prev = last_by_s.get(g["s"])
+        if prev is not None:
+            prev["ext_t1"] = g["t0"] - 1
+        last_by_s[g["s"]] = g
+    out = []
+    for g in order:
+        ext = g.get("ext_t1", n - 1)
+        out.append([g["t0"], g["t1"], g["hi"], g["lo"], ext, ICT_KEYS.index(g["s"])])
+    res["zones"] = out
+    return res
+
+
+def build_indicators(bars_all, interval, vis_start, n, end_closed):
+    """차트 응답용 5대 지표 — 인덱스는 보이는 구간(vis_start) 기준 상대 인덱스."""
+    p = IND_PARAMS.get(interval, IND_PARAMS["1d"])
+    sr = compute_sr_breaks(bars_all, p["sr_left"], p["sr_right"])
+    msb = compute_msb_ob(bars_all, p["msb_piv"])
+    wt = compute_wavetrend(bars_all)
+    ut = compute_ut_bot(bars_all, p["ut_atr"], p["ut_key"])
+    ict = compute_ict_killzones(bars_all, INTERVAL_MS.get(interval, 86_400_000), interval in ICT_MEANINGFUL)
+
+    def rel(i):
+        return i - vis_start
+
+    def ser(arr):
+        out = []
+        for i in range(vis_start, n):
+            v = arr[i]
+            out.append(rp(v, 5) if v is not None else None)
+        return out
+
+    sr_levels = []
+    for lv in sr["levels"]:
+        if lv["t0"] > end_closed or lv["t1"] < vis_start:
+            continue
+        sr_levels.append([rel(max(lv["t0"], vis_start)), rel(min(lv["t1"], n - 1)),
+                          rp(lv["price"]), 0 if lv["kind"] == "R" else 1, 1 if lv["broken"] else 0])
+    sr_breaks = [[rel(i), d, rp(px)] for (i, d, px) in sr["breaks"] if vis_start <= i <= end_closed]
+
+    msb_ev = [[rel(i), d, rp(px)] for (i, d, px) in msb["msb"] if vis_start <= i <= end_closed]
+    obs_out = []
+    for (t0, t1, hi, lo, code, src) in msb["obs"]:
+        if t0 > end_closed or t1 < vis_start:
+            continue
+        obs_out.append([rel(max(t0, vis_start)), rel(min(t1, n - 1)), rp(hi), rp(lo), code, rel(src)])
+
+    wt_cross = [[rel(i), d, z] for (i, d, z) in wt["cross"] if vis_start <= i <= end_closed]
+    ut_sig = [[rel(i), d] for (i, d) in ut["sig"] if vis_start <= i <= end_closed]
+    ut_sig_ha = [[rel(i), d] for (i, d) in ut["sig_ha"] if vis_start <= i <= end_closed]
+
+    zones_out = []
+    if ict["meaningful"]:
+        for (t0, t1, hi, lo, ext_t1, code) in ict["zones"]:
+            if ext_t1 < vis_start or t0 > n - 1:
+                continue
+            zones_out.append([rel(max(t0, vis_start)), rel(min(t1, n - 1)), rp(hi), rp(lo),
+                              rel(min(ext_t1, n - 1)), code])
+
+    return {
+        "sr": {"levels": sr_levels[-28:], "breaks": sr_breaks[-40:],
+               "left": p["sr_left"], "right": p["sr_right"], "vo_th": SR_VO_TH},
+        "msb": {"msb": msb_ev[-30:], "obs": obs_out[-18:], "piv": p["msb_piv"]},
+        "wt": {"wt1": ser(wt["wt1"]), "wt2": ser(wt["wt2"]), "cross": wt_cross[-60:],
+               "n1": wt["n1"], "n2": wt["n2"]},
+        "ut": {"stop": ser(ut["stop"]), "stop_ha": ser(ut["stop_ha"]),
+               "sig": ut_sig[-40:], "sig_ha": ut_sig_ha[-40:], "key": ut["key"], "atr": ut["atr"]},
+        "ict": {"zones": zones_out[-48:], "meaningful": ict["meaningful"], "tz": ict["tz"],
+                "sessions": ict["sessions"]},
+    }
+
+
+# ---------------------------------------------------------------------------
 # 차트 응답
 # ---------------------------------------------------------------------------
 def _normalize_symbol(sym):
@@ -715,7 +1158,7 @@ def build_chart(requested_exchange, symbol, interval, limit):
     symbol = _normalize_symbol(symbol)
     if not symbol:
         raise SourceError("종목을 입력해 주세요.")
-    interval = interval if interval in VALID_INTERVALS else "1d"
+    interval = interval if interval in CHART_INTERVALS else "1d"
     try:
         limit = int(limit)
     except Exception:
@@ -726,7 +1169,7 @@ def build_chart(requested_exchange, symbol, interval, limit):
 
     cache_name = "chart_%s_%s_%s_%d.json" % (ex, symbol, interval, limit)
     cached = cache_read(cache_name, CHART_TTL)
-    if cached is not None:
+    if cached is not None and "indicators" in cached:
         out = dict(cached)
         out["exchange"] = ex
         out["requested_exchange"] = req_ex
@@ -782,6 +1225,7 @@ def build_chart(requested_exchange, symbol, interval, limit):
     signals = [[idx - vis_start, typ] for (idx, typ) in sigs_all if vis_start <= idx <= end_closed]
     recent = [[idx - vis_start, typ, end_closed - idx] for (idx, typ) in signals[-3:]][::-1]
     stats = compute_stats(bars_all, sigs_all, vis_start, end_closed)
+    indicators = build_indicators(bars_all, interval, vis_start, n, end_closed)
 
     price = C[-1]
     bpd = BARS_PER_DAY.get(interval)
@@ -821,6 +1265,7 @@ def build_chart(requested_exchange, symbol, interval, limit):
         "signals": signals,
         "recent": recent,
         "stats": stats,
+        "indicators": indicators,
     }
     if notice:
         resp["notice"] = notice
@@ -1008,6 +1453,7 @@ def build_load():
         "default_interval": default_interval,
         "default_limit": default_limit,
         "intervals": list(VALID_INTERVALS),
+        "chart_intervals": list(CHART_INTERVALS),
         "favorites_default": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
         "symbols_sample": symbols_sample,
         "scanner": scanner,
@@ -1174,7 +1620,7 @@ def favicon():
 @app.get("/healthz")
 def healthz():
     """클라우드 배포(Render 등) 헬스체크용 — 외부 호출 없이 즉시 200."""
-    return jsonify(status="ok", app="wyckoff-control-tower", version="pwa-1.0", time=int(time.time())), 200
+    return jsonify(status="ok", app="wyckoff-control-tower", version="pwa-1.1", indicators="sr,msb,wt,ut,ict", time=int(time.time())), 200
 
 
 # ---------------------------------------------------------------------------
@@ -1243,6 +1689,95 @@ def run_selftest():
         check("no-repaint phase %s" % itv, phase_ok and ph in (0, 1, 2, 3),
               "phase=%s(%s) bars=%s" % (ph, PHASE_LABELS[ph] if ph is not None else "-", nb))
 
+    # 3b) 5대 지표 — 절단(리페인팅) 비교 + 유한값 + 15m + ICT 서머타임
+    series["15m"] = _binance_klines("BTCUSDT", "15m", 600)
+    check("binance klines 15m", len(series["15m"]) >= 500, "15m=%d" % len(series["15m"]))
+
+    def _ind_all(bb, itv):
+        p_ = IND_PARAMS.get(itv, IND_PARAMS["1d"])
+        return {"sr": compute_sr_breaks(bb, p_["sr_left"], p_["sr_right"]),
+                "msb": compute_msb_ob(bb, p_["msb_piv"]),
+                "wt": compute_wavetrend(bb),
+                "ut": compute_ut_bot(bb, p_["ut_atr"], p_["ut_key"]),
+                "ict": compute_ict_killzones(bb, INTERVAL_MS[itv], itv in ICT_MEANINGFUL)}
+
+    def _finite(x):
+        if isinstance(x, float):
+            return math.isfinite(x)
+        if isinstance(x, dict):
+            return all(_finite(v) for v in x.values())
+        if isinstance(x, (list, tuple)):
+            return all(_finite(v) for v in x)
+        return True
+
+    ind_full = {}
+    for itv in CHART_INTERVALS:
+        bars = series[itv]
+        full = _ind_all(bars, itv)
+        ind_full[itv] = full
+        ok_fin = _finite(full)
+        ok_rep = True
+        for k in (300, 420, len(bars)):
+            if k >= len(bars):
+                continue
+            part = _ind_all(bars[:k], itv)
+            lc = k - 2
+            if [tuple(x) for x in full["sr"]["breaks"] if x[0] <= lc] != [tuple(x) for x in part["sr"]["breaks"] if x[0] <= lc]:
+                ok_rep = False
+            f_broken = {(x["t0"], x["price"], x["kind"], x["t1"]) for x in full["sr"]["levels"] if x["broken"] and x["t1"] <= lc}
+            p_broken = {(x["t0"], x["price"], x["kind"], x["t1"]) for x in part["sr"]["levels"] if x["broken"]}
+            if f_broken != p_broken:
+                ok_rep = False
+            if [tuple(x) for x in full["msb"]["msb"] if x[0] <= lc] != [tuple(x) for x in part["msb"]["msb"] if x[0] <= lc]:
+                ok_rep = False
+            f_obs = {(x[0], x[2], x[3], x[4], x[5]): x[1] for x in full["msb"]["obs"] if x[0] <= lc}
+            p_obs = {(x[0], x[2], x[3], x[4], x[5]): x[1] for x in part["msb"]["obs"] if x[0] <= lc}
+            for key, t1 in p_obs.items():
+                if key not in f_obs:
+                    ok_rep = False
+                elif t1 < k - 1 and f_obs[key] != t1:
+                    ok_rep = False
+            for key, t1 in f_obs.items():
+                if t1 < lc and (key not in p_obs or p_obs[key] != t1):
+                    ok_rep = False
+            if [tuple(x) for x in full["wt"]["cross"] if x[0] <= lc] != [tuple(x) for x in part["wt"]["cross"] if x[0] <= lc]:
+                ok_rep = False
+            for key in ("wt1", "wt2"):
+                if any((full["wt"][key][i] is None) != (part["wt"][key][i] is None) or
+                       (full["wt"][key][i] is not None and abs(full["wt"][key][i] - part["wt"][key][i]) > 1e-9)
+                       for i in range(k - 1)):
+                    ok_rep = False
+            if [tuple(x) for x in full["ut"]["sig"] if x[0] <= lc] != [tuple(x) for x in part["ut"]["sig"] if x[0] <= lc]:
+                ok_rep = False
+            if [tuple(x) for x in full["ut"]["sig_ha"] if x[0] <= lc] != [tuple(x) for x in part["ut"]["sig_ha"] if x[0] <= lc]:
+                ok_rep = False
+            for key in ("stop", "stop_ha"):
+                if any((full["ut"][key][i] is None) != (part["ut"][key][i] is None) or
+                       (full["ut"][key][i] is not None and abs(full["ut"][key][i] - part["ut"][key][i]) > 1e-9)
+                       for i in range(k - 1)):
+                    ok_rep = False
+            fz = {(x[0], x[1], x[2], x[3], x[4], x[5]) for x in full["ict"]["zones"] if x[4] <= lc}
+            pz = {(x[0], x[1], x[2], x[3], x[4], x[5]) for x in part["ict"]["zones"] if x[4] <= lc}
+            if fz != pz:
+                ok_rep = False
+        check("indicators finite %s" % itv, ok_fin, "wt=%s ut=%s ob=%d msb=%d zones=%d" % (
+            full["wt"]["wt1"][-1] is not None, full["ut"]["stop"][-1] is not None,
+            len(full["msb"]["obs"]), len(full["msb"]["msb"]), len(full["ict"]["zones"])))
+        check("no-repaint indicators %s" % itv, ok_rep, "sr_breaks=%d cross=%d sig=%d" % (
+            len(full["sr"]["breaks"]), len(full["wt"]["cross"]), len(full["ut"]["sig"])))
+    check("ict meaningful 15m/1h/4h only",
+          all(bool(ind_full[i]["ict"]["meaningful"]) == (i in ICT_MEANINGFUL) for i in CHART_INTERVALS)
+          and len(ind_full["15m"]["ict"]["zones"]) > 0 and len(ind_full["1d"]["ict"]["zones"]) == 0,
+          "zones 15m=%d 1h=%d 4h=%d 1d=%d" % (len(ind_full["15m"]["ict"]["zones"]), len(ind_full["1h"]["ict"]["zones"]),
+                                               len(ind_full["4h"]["ict"]["zones"]), len(ind_full["1d"]["ict"]["zones"])))
+    dst_ok = False
+    if NY_TZ is not None:
+        w_ = datetime.datetime(2026, 1, 15, 13, 30, tzinfo=datetime.timezone.utc).astimezone(NY_TZ)   # EST 08:30
+        s_ = datetime.datetime(2026, 7, 15, 12, 30, tzinfo=datetime.timezone.utc).astimezone(NY_TZ)   # EDT 08:30
+        dst_ok = (w_.hour == 8 and w_.minute == 30 and w_.utcoffset() == datetime.timedelta(hours=-5)
+                  and s_.hour == 8 and s_.minute == 30 and s_.utcoffset() == datetime.timedelta(hours=-4))
+    check("zoneinfo America/New_York DST", dst_ok, "EST=-5 / EDT=-4")
+
     # 4) 국면은 타임프레임마다 독립 — 4개 주기 값을 나란히 기록
     phs = {}
     for itv in VALID_INTERVALS:
@@ -1270,9 +1805,11 @@ def run_selftest():
           "keys=%s" % ",".join(j.keys()))
     if j.get("chart"):
         ch = j["chart"]
-        check("/api/load chart shape", len(ch.get("bars", [])) == ch.get("limit") and ch.get("phase") in (0, 1, 2, 3),
-              "bars=%d phase=%s signals=%d bands=%d" % (len(ch.get("bars", [])), ch.get("phase"),
-                                                          len(ch.get("signals", [])), len(ch.get("bands", []))))
+        check("/api/load chart shape", len(ch.get("bars", [])) == ch.get("limit") and ch.get("phase") in (0, 1, 2, 3)
+              and "indicators" in ch,
+              "bars=%d phase=%s signals=%d bands=%d ind=%s" % (len(ch.get("bars", [])), ch.get("phase"),
+                                                              len(ch.get("signals", [])), len(ch.get("bands", [])),
+                                                              ",".join((ch.get("indicators") or {}).keys())))
     if j.get("scanner"):
         sc = j["scanner"]
         check("/api/load scanner shape", len(sc.get("items", [])) >= 20,
@@ -1290,6 +1827,7 @@ def run_selftest():
     check("/api/symbols empty q", r.status_code == 200 and len(r.get_json().get("results", [])) == 40, "time=%.2fs" % dt)
 
     chart_cases = [
+        ("/api/chart?exchange=binance&symbol=BTCUSDT&interval=15m&limit=240", "chart 15m 240"),
         ("/api/chart?exchange=binance&symbol=BTCUSDT&interval=1h&limit=240", "chart 1h 240"),
         ("/api/chart?exchange=binance&symbol=BTCUSDT&interval=1h&limit=365", "chart 1h 365"),
         ("/api/chart?exchange=binance&symbol=BTCUSDT&interval=4h&limit=365", "chart 4h 365"),
@@ -1305,13 +1843,19 @@ def run_selftest():
         body = r.get_data()
         jj = r.get_json() or {}
         good = r.status_code == 200 and len(body) < 150 * 1024 and dt < 3.0 and "error" not in jj
+        ind_ = jj.get("indicators") or {}
+        good = good and all(k in ind_ for k in ("sr", "msb", "wt", "ut", "ict")) \
+            and len(ind_.get("wt", {}).get("wt1", [])) == len(jj.get("bars", []))
         if name == "chart bybit fallback":
             # 한국에서는 바이비트 직접 호출(200, exchange=bybit), 차단 지역에서는 바이낸스 폴백+안내문
             good = good and (jj.get("exchange") == "bybit" or (jj.get("exchange") == "binance" and bool(jj.get("notice"))))
         check("%s" % name, good,
-              "status=%d size=%.1fKB time=%.2fs bars=%d phase=%s sig=%d exchange=%s%s" % (
+              "status=%d size=%.1fKB time=%.2fs bars=%d phase=%s sig=%d ind(sr=%d/msb=%d/ob=%d/cross=%d/ut=%d/zone=%d) exchange=%s%s" % (
                   r.status_code, len(body) / 1024, dt, len(jj.get("bars", [])), jj.get("phase"),
-                  len(jj.get("signals", [])), jj.get("exchange"), (" notice=yes" if jj.get("notice") else "")))
+                  len(jj.get("signals", [])), len(ind_.get("sr", {}).get("levels", [])),
+                  len(ind_.get("msb", {}).get("msb", [])), len(ind_.get("msb", {}).get("obs", [])),
+                  len(ind_.get("wt", {}).get("cross", [])), len(ind_.get("ut", {}).get("sig", [])),
+                  len(ind_.get("ict", {}).get("zones", [])), jj.get("exchange"), (" notice=yes" if jj.get("notice") else "")))
         last_chart[name] = jj
         if name == "chart bybit fallback":
             check("bybit direct or fallback notice", good, "exchange=%s notice=%s" % (jj.get("exchange"), bool(jj.get("notice"))))
