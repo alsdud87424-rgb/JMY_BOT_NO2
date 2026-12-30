@@ -14,6 +14,7 @@ import sys
 import json
 import time
 import math
+import gzip
 import socket
 import threading
 from bisect import bisect_right
@@ -48,9 +49,12 @@ VALID_INTERVALS = ("1h", "4h", "1d", "1w")          # 국면 배지·스캐너 4
 CHART_INTERVALS = ("15m", "1h", "4h", "1d", "1w")     # 차트 뷰 선택 가능(15m은 차트 전용)
 INTERVAL_LABEL = {"15m": "15분봉", "1h": "1시간봉", "4h": "4시간봉", "1d": "일봉", "1w": "주봉"}
 SCAN_TOP_N = 24
-SCAN_TTL = 40               # 스캐너 캐시(초)
-CHART_TTL = 15              # 차트 캐시(초)
-PHASES_TTL = 45             # 종목별 4주기 국면 캐시(초)
+SCAN_TTL = 90               # 스캐너 캐시(초)
+CHART_TTL = 15              # 차트 캐시 기본값(초) — 실제로는 CHART_TTL_BY_INTERVAL 주기별 적용
+CHART_TTL_BY_INTERVAL = {"15m": 20, "1h": 45, "4h": 90, "1d": 180, "1w": 300}  # 주기별 차트 캐시(초)
+PHASES_TTL = 90             # 종목별 4주기 국면 캐시(초)
+GZIP_MIN_BYTES = 2048       # 이 크기 이상인 /api/* JSON 응답은 gzip 압축
+SCAN_WORKERS = 4            # Render 무료 0.1 CPU 에서 /api/chart 응답을 막지 않도록 낮게 유지
 UNIV_TTL = 6 * 3600         # 심볼 유니버스 캐시(초)
 BYBIT_BLOCK_TTL = 6 * 3600
 
@@ -1168,8 +1172,8 @@ def build_chart(requested_exchange, symbol, interval, limit):
     ex, notice, req_ex = _resolve_exchange_for_request(requested_exchange)
 
     cache_name = "chart_%s_%s_%s_%d.json" % (ex, symbol, interval, limit)
-    cached = cache_read(cache_name, CHART_TTL)
-    if cached is not None and "indicators" in cached:
+    cached = cache_read(cache_name, CHART_TTL_BY_INTERVAL.get(interval, CHART_TTL))
+    if cached is not None and "indicators" in cached and cached.get("bars"):
         out = dict(cached)
         out["exchange"] = ex
         out["requested_exchange"] = req_ex
@@ -1223,7 +1227,8 @@ def build_chart(requested_exchange, symbol, interval, limit):
 
     sigs_all = compute_signals(bars_all)
     signals = [[idx - vis_start, typ] for (idx, typ) in sigs_all if vis_start <= idx <= end_closed]
-    recent = [[idx - vis_start, typ, end_closed - idx] for (idx, typ) in signals[-3:]][::-1]
+    # signals 는 이미 '보이는 구간 기준 상대 인덱스' — recent 도 같은 기준으로 (상대 인덱스, 타입, 지난 봉 수)
+    recent = [[idx, typ, end_closed - vis_start - idx] for (idx, typ) in signals[-3:]][::-1]
     stats = compute_stats(bars_all, sigs_all, vis_start, end_closed)
     indicators = build_indicators(bars_all, interval, vis_start, n, end_closed)
 
@@ -1269,10 +1274,11 @@ def build_chart(requested_exchange, symbol, interval, limit):
     }
     if notice:
         resp["notice"] = notice
-    stored = dict(resp)
-    stored.pop("notice", None)
-    stored["requested_exchange"] = ex
-    cache_write(cache_name, stored)
+    if resp.get("bars"):          # 빈 응답(봉 0개)은 캐시에 저장하지 않음
+        stored = dict(resp)
+        stored.pop("notice", None)
+        stored["requested_exchange"] = ex
+        cache_write(cache_name, stored)
     return resp
 
 
@@ -1313,7 +1319,7 @@ def build_scanner(requested_exchange, interval):
 
     cache_name = "scan_%s_%s.json" % (ex, interval)
     cached = cache_read(cache_name, SCAN_TTL)
-    if cached is not None:
+    if cached is not None and cached.get("items"):
         out = dict(cached)
         if notice:
             out["notice"] = notice
@@ -1327,7 +1333,7 @@ def build_scanner(requested_exchange, interval):
         if not top:
             raise SourceError("심볼 목록을 불러오지 못했습니다.")
         results = {}
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
             futs = {pool.submit(_scan_symbol, exx, sym, interval): sym for sym in top}
             for f in as_completed(futs):
                 sym = futs[f]
@@ -1460,6 +1466,29 @@ def build_load():
         "chart": chart,
         "phases": phases,
     }
+
+
+# ---------------------------------------------------------------------------
+# gzip 압축 — 표준 gzip 모듈만 사용(외부 패키지 0). /api/* JSON 이 2KB 이상이고
+# 클라이언트가 Accept-Encoding: gzip 을 보내면 압축해 내려보낸다.
+# ---------------------------------------------------------------------------
+@app.after_request
+def _gzip_api_response(resp):
+    try:
+        if (request.path.startswith("/api/") and resp.status_code == 200
+                and resp.mimetype == "application/json"
+                and not resp.headers.get("Content-Encoding")):
+            data = resp.get_data()
+            if len(data) >= GZIP_MIN_BYTES:
+                resp.headers["Vary"] = "Accept-Encoding"
+                if "gzip" in (request.headers.get("Accept-Encoding") or "").lower():
+                    packed = gzip.compress(data, compresslevel=6)
+                    resp.set_data(packed)
+                    resp.headers["Content-Encoding"] = "gzip"
+                    resp.headers["Content-Length"] = str(len(packed))
+    except Exception:
+        pass
+    return resp
 
 
 # ---------------------------------------------------------------------------
@@ -1620,7 +1649,7 @@ def favicon():
 @app.get("/healthz")
 def healthz():
     """클라우드 배포(Render 등) 헬스체크용 — 외부 호출 없이 즉시 200."""
-    return jsonify(status="ok", app="wyckoff-control-tower", version="pwa-1.1", indicators="sr,msb,wt,ut,ict", time=int(time.time())), 200
+    return jsonify(status="ok", app="wyckoff-control-tower", version="pwa-1.2", indicators="sr,msb,wt,ut,ict", time=int(time.time())), 200
 
 
 # ---------------------------------------------------------------------------
@@ -1860,6 +1889,22 @@ def run_selftest():
         if name == "chart bybit fallback":
             check("bybit direct or fallback notice", good, "exchange=%s notice=%s" % (jj.get("exchange"), bool(jj.get("notice"))))
 
+    # recent 신호 인덱스가 bars 범위 안이고, signals 마지막 항목과 일치하는지 (프론트 bar[0] 크래시 방지)
+    rec_bad, rec_mismatch = [], []
+    for nm, cc in last_chart.items():
+        nn = len(cc.get("bars", []))
+        for r_ in cc.get("recent", []):
+            if not (isinstance(r_, list) and len(r_) == 3 and 0 <= r_[0] < nn and 0 <= r_[2] <= nn):
+                rec_bad.append((nm, r_, nn))
+        if cc.get("recent") and cc.get("signals"):
+            if [cc["recent"][0][0], cc["recent"][0][1]] != cc["signals"][-1]:
+                rec_mismatch.append((nm, cc["recent"][0], cc["signals"][-1]))
+            if any(cc["recent"][j][0] < cc["recent"][j + 1][0] for j in range(len(cc["recent"]) - 1)):
+                rec_mismatch.append((nm, "order", cc["recent"]))
+    check("recent signal indices valid", not rec_bad and not rec_mismatch,
+          "charts=%d bad=%s mismatch=%s sample=%s" % (len(last_chart), rec_bad[:2], rec_mismatch[:2],
+                                                     (last_chart.get("chart 4h 365") or {}).get("recent")))
+
     r, dt = timed("/api/phases?exchange=binance&symbol=BTCUSDT")
     jj = r.get_json() or {}
     check("/api/phases", r.status_code == 200 and len(jj.get("items", [])) == 4 and dt < 3.0,
@@ -1889,10 +1934,47 @@ def run_selftest():
     check("invalid symbol handled", r.status_code == 400 and (r.get_json() or {}).get("error"),
           "%s" % (r.get_json() or {}).get("error"))
 
+    # 5a-2) gzip 응답 — Accept-Encoding: gzip 이면 2KB 이상 /api/* JSON 을 압축
+    rc = client.get("/api/chart?exchange=binance&symbol=BTCUSDT&interval=1d&limit=240")
+    raw_len = len(rc.get_data())
+    rg = client.get("/api/chart?exchange=binance&symbol=BTCUSDT&interval=1d&limit=240",
+                    headers={"Accept-Encoding": "gzip"})
+    gz_raw = rg.get_data()
+    gz_ok, gz_j = False, {}
+    if (rg.status_code == 200 and rg.headers.get("Content-Encoding") == "gzip"
+            and "Accept-Encoding" in (rg.headers.get("Vary") or "")):
+        try:
+            gz_j = json.loads(gzip.decompress(gz_raw).decode("utf-8"))
+            gz_ok = bool(gz_j.get("bars")) and len(gz_raw) < raw_len
+        except Exception:
+            gz_ok = False
+    check("gzip /api/chart", gz_ok,
+          "raw=%.1fKB gzip=%.1fKB enc=%s vary=%s bars=%d" % (
+              raw_len / 1024, len(gz_raw) / 1024, rg.headers.get("Content-Encoding"),
+              rg.headers.get("Vary"), len(gz_j.get("bars", []))))
+    ri = client.get("/api/chart?exchange=binance&symbol=BTCUSDT&interval=1d&limit=240",
+                    headers={"Accept-Encoding": "identity"})
+    check("gzip skipped without Accept-Encoding", ri.status_code == 200
+          and not ri.headers.get("Content-Encoding") and len(ri.get_data()) == raw_len,
+          "enc=%s size=%.1fKB" % (ri.headers.get("Content-Encoding"), len(ri.get_data()) / 1024))
+    rs = client.get("/api/scanner?exchange=binance&interval=1d", headers={"Accept-Encoding": "gzip"})
+    sc_raw = rs.get_data()
+    sc_ok, scj = False, {}
+    if rs.status_code == 200 and rs.headers.get("Content-Encoding") == "gzip":
+        try:
+            scj = json.loads(gzip.decompress(sc_raw).decode("utf-8"))
+            sc_ok = bool(scj.get("items")) and len(sc_raw) < 32 * 1024
+        except Exception:
+            sc_ok = False
+    check("gzip /api/scanner", sc_ok,
+          "gzip=%.1fKB enc=%s items=%d" % (len(sc_raw) / 1024, rs.headers.get("Content-Encoding"),
+                                            len(scj.get("items", []))))
+
     # 5b) PWA / 배포용 라우트
     r, dt = timed("/healthz")
-    check("/healthz", r.status_code == 200 and (r.get_json() or {}).get("status") == "ok",
-          "status=%d time=%.3fs" % (r.status_code, dt))
+    check("/healthz", r.status_code == 200 and (r.get_json() or {}).get("status") == "ok"
+          and (r.get_json() or {}).get("version") == "pwa-1.2",
+          "status=%d version=%s time=%.3fs" % (r.status_code, (r.get_json() or {}).get("version"), dt))
     r, dt = timed("/manifest.webmanifest")
     mf = r.get_json() or {}
     check("/manifest.webmanifest", r.status_code == 200 and mf.get("name") == "와이코프 관제탑"
@@ -1901,7 +1983,8 @@ def run_selftest():
           "status=%d ct=%s icons=%d" % (r.status_code, r.headers.get("Content-Type"), len(mf.get("icons", []))))
     r, dt = timed("/sw.js")
     sw_txt = r.get_data(as_text=True)
-    check("/sw.js", r.status_code == 200 and "caches" in sw_txt and "/api/" in sw_txt,
+    check("/sw.js", r.status_code == 200 and "caches" in sw_txt and "/api/" in sw_txt
+          and "wyckoff-pwa-shell-v3" in sw_txt,
           "status=%d bytes=%d" % (r.status_code, len(sw_txt)))
     for p, min_size in (("/icon-192.png", 1000), ("/icon-512.png", 4000), ("/apple-touch-icon.png", 1000)):
         r, dt = timed(p)

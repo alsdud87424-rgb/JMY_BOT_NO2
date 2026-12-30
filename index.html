@@ -410,6 +410,15 @@ var S = {
   scanAt: 0, chartAt: 0, phaseAt: 0
 };
 
+/* 타임프레임 전환 체감 0ms — 메모리 캐시 + 백그라운드 프리페치 */
+var CHART_CLIENT_TTL = { '15m': 20000, '1h': 45000, '4h': 90000, '1d': 180000, '1w': 300000 };
+var SCAN_CLIENT_TTL = 90000;
+var CHART_CACHE_MAX = 40;
+var chartCache = {};   // key: exchange|symbol|interval|range -> { chart: preparedChart, at: ms }
+var scanCache = {};    // key: exchange|interval -> { data: json, at: ms }
+var chartAbort = null, scanAbort = null;
+var scanBusy = false;   // 스캐너 요청 진행 중 — 프리페치가 겹치지 않게 함
+
 /* ------------------------------------------------------------------ format */
 function fmtNum(v, dp) {
   if (v == null || !isFinite(v)) return '–';
@@ -631,6 +640,7 @@ function renderSummary() {
   if (!rec.length) rhtml += '<span class="meta">최근 ' + c.n + '봉 내 없음</span>';
   else rhtml += rec.map(function (r) {
     var bar = c.bars[r[0]];
+    if (!bar) return '';
     return '<span class="sig sig-' + r[1] + '">' + SIG_LABEL[r[1]] + '<i>' + (r[2] === 0 ? '방금' : r[2] + '봉 전') + ' · ' + fmtDate(bar[0]) + '</i></span>';
   }).join('');
   $('recent').innerHTML = rhtml;
@@ -1408,8 +1418,10 @@ function bindCanvas() {
 }
 
 /* ------------------------------------------------------------------ data */
-function fetchJSON(path) {
-  return fetch(path, { headers: { 'Accept': 'application/json' }, cache: 'no-store' }).then(function (r) {
+function fetchJSON(path, signal) {
+  var opts = { headers: { 'Accept': 'application/json' }, cache: 'no-store' };
+  if (signal) opts.signal = signal;
+  return fetch(path, opts).then(function (r) {
     return r.json().catch(function () { return null; }).then(function (j) {
       if (!r.ok || !j || j.error) throw new Error((j && j.error) || ('HTTP ' + r.status));
       return j;
@@ -1425,39 +1437,104 @@ function handleMeta(j) {
   }
   return false;
 }
-function loadChart(reset) {
+function newAbort() { return (typeof AbortController !== 'undefined') ? new AbortController() : null; }
+function chartKey(ex, sym, itv, range) { return ex + '|' + sym + '|' + itv + '|' + range; }
+function scanKey(ex, itv) { return ex + '|' + itv; }
+function chartCachePut(key, chart, at) {
+  chartCache[key] = { chart: chart, at: at };
+  var keys = Object.keys(chartCache);
+  if (keys.length > CHART_CACHE_MAX) {
+    keys.sort(function (a, b) { return chartCache[a].at - chartCache[b].at; });
+    for (var i = 0; i < keys.length - CHART_CACHE_MAX; i++) delete chartCache[keys[i]];
+  }
+}
+function chartCacheGet(ex, sym, itv, range) {
+  var ent = chartCache[chartKey(ex, sym, itv, range)];
+  if (!ent || !ent.chart) return null;
+  var c = ent.chart;
+  if (c.exchange !== ex || c.symbol !== sym || c.interval !== itv || c.limit !== range) return null;
+  return ent;
+}
+function chartCacheStale(ent, itv) { return (Date.now() - ent.at) > (CHART_CLIENT_TTL[itv] || 60000); }
+function applyChartData(prepared, at, reset) {
+  S.chart = prepared; S.chartAt = at;
+  updateIctNote();
+  if (reset || !S.view.count) resetView(); else clampView();
+  renderSummary(); renderStats(); renderHUD(); renderChart(); renderScanList(); renderFavs();
+}
+function loadChart(reset, opts) {
+  opts = opts || {};
   var token = ++S.token;
+  var ex0 = S.exchange, sym0 = S.symbol, itv0 = S.interval, range0 = S.range;
+  if (chartAbort) { try { chartAbort.abort(); } catch (e) {} }
+  var ac = newAbort();
+  chartAbort = ac;
   document.body.classList.add('loading');
-  var qs = 'api/chart?exchange=' + encodeURIComponent(S.exchange) + '&symbol=' + encodeURIComponent(S.symbol) +
-    '&interval=' + encodeURIComponent(S.interval) + '&limit=' + S.range;
-  return fetchJSON(qs).then(function (j) {
+  var qs = 'api/chart?exchange=' + encodeURIComponent(ex0) + '&symbol=' + encodeURIComponent(sym0) +
+    '&interval=' + encodeURIComponent(itv0) + '&limit=' + range0;
+  var p = fetchJSON(qs, ac ? ac.signal : null).then(function (j) {
     if (token !== S.token) return;
+    if (!j || !Array.isArray(j.bars) || !j.bars.length) throw new Error('빈 응답이 왔습니다');
     var changed = handleMeta(j);
-    S.chart = prepareChart(j); S.chartAt = Date.now();
-    updateIctNote();
-    if (reset !== false || changed || !S.view.count) resetView(); else clampView();
-    renderSummary(); renderStats(); renderHUD(); renderChart(); renderScanList(); renderFavs();
+    var prepared = prepareChart(j);
+    var now = Date.now();
+    chartCachePut(chartKey(j.exchange || ex0, j.symbol || sym0, itv0, j.limit || range0), prepared, now);
+    applyChartData(prepared, now, reset !== false || changed || !S.view.count);
     if (changed) { loadScanner(); loadPhases(); }
   }).catch(function (e) {
     if (token !== S.token) return;
+    if (e && e.name === 'AbortError') return;
     showNotice('차트를 불러오지 못했습니다: ' + e.message, true);
   }).then(function () {
-    if (token === S.token) document.body.classList.remove('loading');
+    if (token === S.token) { document.body.classList.remove('loading'); chartAbort = null; }
   });
+  if (!opts.prefetch) schedulePrefetch();
+  return p;
 }
 function loadScanner() {
   var token = ++S.scanToken;
-  var qs = 'api/scanner?exchange=' + encodeURIComponent(S.exchange) + '&interval=' + encodeURIComponent(scanInterval());
-  return fetchJSON(qs).then(function (j) {
+  var ex0 = S.exchange, iv0 = scanInterval();
+  if (scanAbort) { try { scanAbort.abort(); } catch (e) {} }
+  var ac = newAbort();
+  scanAbort = ac;
+  scanBusy = true;
+  var qs = 'api/scanner?exchange=' + encodeURIComponent(ex0) + '&interval=' + encodeURIComponent(iv0);
+  return fetchJSON(qs, ac ? ac.signal : null).then(function (j) {
     if (token !== S.scanToken) return;
+    if (!j || !Array.isArray(j.items) || !j.items.length) throw new Error('빈 응답이 왔습니다');
     var changed = handleMeta(j);
-    S.scanner = j; S.scanAt = Date.now();
+    var now = Date.now();
+    S.scanner = j; S.scanAt = now;
+    scanCache[scanKey(j.exchange || ex0, j.interval || iv0)] = { data: j, at: now };
     renderStrip(); renderScanList();
     if (changed) loadChart(true);
   }).catch(function (e) {
     if (token !== S.scanToken) return;
+    if (e && e.name === 'AbortError') return;
     showNotice('스캐너를 불러오지 못했습니다: ' + e.message, true);
+  }).then(function () {
+    if (token === S.scanToken) { scanAbort = null; scanBusy = false; }
   });
+}
+/* 스캐너는 차트 로드가 끝난 뒤에만 호출(병렬 CPU 경합 제거).
+   캐시에 유효한 데이터가 있으면 즉시 렌더하고, 오래됐을 때만 차트 뒤에서 갱신. */
+function ensureScanner(chartPromise) {
+  var ex = S.exchange, iv = scanInterval();
+  var ent = scanCache[scanKey(ex, iv)];
+  if (ent) {
+    S.scanner = ent.data; S.scanAt = ent.at;
+    renderStrip(); renderScanList();
+    if (Date.now() - ent.at <= SCAN_CLIENT_TTL) return;
+  }
+  var run = function () {
+    if (S.exchange !== ex || scanInterval() !== iv) return;
+    var e2 = scanCache[scanKey(ex, iv)];
+    if (e2 && Date.now() - e2.at <= SCAN_CLIENT_TTL) {
+      S.scanner = e2.data; S.scanAt = e2.at; renderStrip(); renderScanList(); return;
+    }
+    loadScanner();
+  };
+  if (chartPromise && chartPromise.then) chartPromise.then(run); else run();
 }
 function loadPhases() {
   var token = ++S.phaseToken;
@@ -1468,6 +1545,56 @@ function loadPhases() {
     S.phases = j; S.phaseAt = Date.now();
     renderTF();
   }).catch(function () {});
+}
+
+/* 나머지 타임프레임 순차 백그라운드 프리페치 — 250ms 간격, 종목/거래소/범위 바뀌면 중단 */
+var prefetch = { gen: 0, ex: null, sym: null, range: null, timer: null, ac: null, running: false };
+function cancelPrefetch() {
+  prefetch.gen++;
+  if (prefetch.timer) { clearTimeout(prefetch.timer); prefetch.timer = null; }
+  if (prefetch.ac) { try { prefetch.ac.abort(); } catch (e) {} prefetch.ac = null; }
+  prefetch.running = false;
+}
+function schedulePrefetch() {
+  var ex = S.exchange, sym = S.symbol, range = S.range;
+  if (prefetch.running && prefetch.ex === ex && prefetch.sym === sym && prefetch.range === range) return;
+  cancelPrefetch();
+  var gen = prefetch.gen;
+  prefetch.ex = ex; prefetch.sym = sym; prefetch.range = range; prefetch.running = true;
+  var i = 0;
+  function later() {
+    if (gen !== prefetch.gen) return;
+    prefetch.timer = setTimeout(function () { prefetch.timer = null; next(); }, 250);
+  }
+  function next() {
+    if (gen !== prefetch.gen) return;
+    if (S.exchange !== ex || S.symbol !== sym || S.range !== range) { prefetch.running = false; return; }
+    if (scanBusy) { later(); return; }   // 스캐너 요청이 끝난 뒤에 다음 프리페치
+    var itv = null;
+    while (i < CHART_ITVS.length) {
+      var cand = CHART_ITVS[i++];
+      var ent = chartCache[chartKey(ex, sym, cand, range)];
+      if (ent && !chartCacheStale(ent, cand)) continue;   // 이미 신선한 캐시는 건너뜀
+      itv = cand; break;
+    }
+    if (!itv) { prefetch.running = false; return; }
+    var ac = newAbort();
+    prefetch.ac = ac;
+    var qs = 'api/chart?exchange=' + encodeURIComponent(ex) + '&symbol=' + encodeURIComponent(sym) +
+      '&interval=' + encodeURIComponent(itv) + '&limit=' + range;
+    fetchJSON(qs, ac ? ac.signal : null).then(function (j) {
+      prefetch.ac = null;
+      if (gen !== prefetch.gen) return;
+      if (j && Array.isArray(j.bars) && j.bars.length && j.exchange === ex && j.symbol === sym) {
+        chartCachePut(chartKey(ex, sym, itv, range), prepareChart(j), Date.now());
+      }
+      later();
+    }).catch(function () {
+      prefetch.ac = null;
+      if (gen === prefetch.gen) later();
+    });
+  }
+  later();
 }
 
 /* ------------------------------------------------------------------ actions */
@@ -1485,10 +1612,20 @@ function selectSymbol(sym) {
   if (sym === S.symbol && S.chart) { setMobileTab('chart'); return; }
   S.symbol = sym; lsSet('pref_symbol', sym);
   S.cross.idx = null; S.cross.y = null;
-  S.phases = null; S.chart = null;
+  S.phases = null;
+  cancelPrefetch();
   setMobileTab('chart');
-  renderFavs(); renderScanList(); renderSummary(); renderStats(); renderHUD(); renderChart();
-  loadChart(true); loadPhases();
+  var ent = chartCacheGet(S.exchange, sym, S.interval, S.range);
+  if (ent) {
+    // 캐시 즉시 렌더(0ms). 오래됐으면 화면 유지한 채 백그라운드 갱신.
+    applyChartData(ent.chart, ent.at, true);
+    if (chartCacheStale(ent, S.interval)) loadChart(false); else schedulePrefetch();
+  } else {
+    S.chart = null;
+    renderFavs(); renderScanList(); renderSummary(); renderStats(); renderHUD(); renderChart();
+    loadChart(true);
+  }
+  loadPhases();
   if (isNarrow()) { try { window.scrollTo(0, 0); } catch (e) {} }
 }
 function setExchange(ex) {
@@ -1496,26 +1633,53 @@ function setExchange(ex) {
   S.exchange = ex; lsSet('pref_exchange', ex);
   S.chart = null; S.scanner = null; S.phases = null; S.filter = 'all';
   S.cross.idx = null; S.cross.y = null;
+  cancelPrefetch();
   renderSegs(); renderFavs(); renderFilters(); renderStrip(); renderScanList();
   renderSummary(); renderStats(); renderHUD(); renderChart();
-  loadScanner(); loadPhases(); loadChart(true);
+  var ent = chartCacheGet(ex, S.symbol, S.interval, S.range);
+  var p = null;
+  if (ent) {
+    applyChartData(ent.chart, ent.at, true);
+    if (chartCacheStale(ent, S.interval)) p = loadChart(false); else schedulePrefetch();
+  } else {
+    p = loadChart(true);
+  }
+  ensureScanner(p);
+  loadPhases();
 }
 function setInterval_(itv) {
   if (CHART_ITVS.indexOf(itv) < 0 || itv === S.interval) return;
   S.interval = itv; lsSet('pref_interval', itv);
-  S.chart = null; S.scanner = null;
   S.cross.idx = null; S.cross.y = null;
-  renderSegs(); renderStrip(); renderScanList(); renderFavs();
-  renderSummary(); renderStats(); renderHUD(); renderChart();
-  loadChart(true); loadScanner();
+  renderSegs();
   if (isNarrow()) setMobileTab('chart');
+  var ent = chartCacheGet(S.exchange, S.symbol, itv, S.range);
+  var p = null;
+  if (ent) {
+    // 캐시 즉시 렌더(0ms). 오래됐으면 화면을 유지한 채 백그라운드 갱신.
+    applyChartData(ent.chart, ent.at, true);
+    if (chartCacheStale(ent, itv)) p = loadChart(false); else schedulePrefetch();
+  } else {
+    // 캐시 없음: 같은 종목의 기존 차트를 지우지 않고 로딩 표시만 얹은 채 차트부터 단독 로드.
+    renderSummary(); renderStats(); renderHUD(); renderChart(); renderStrip(); renderScanList(); renderFavs();
+    p = loadChart(true);
+  }
+  ensureScanner(p);   // 차트 완료 후, 스캔 캐시가 없거나 오래됐을 때만 /api/scanner 호출
 }
 function setRange(r) {
   if (r === S.range) return;
   S.range = r; lsSet('pref_range', r);
-  S.chart = null; S.cross.idx = null; S.cross.y = null;
-  renderSegs(); renderSummary(); renderStats(); renderHUD(); renderChart();
-  loadChart(true);
+  S.cross.idx = null; S.cross.y = null;
+  renderSegs();
+  var ent = chartCacheGet(S.exchange, S.symbol, S.interval, r);
+  if (ent) {
+    applyChartData(ent.chart, ent.at, true);
+    if (chartCacheStale(ent, S.interval)) loadChart(false); else schedulePrefetch();
+  } else {
+    // 캐시 없음: 같은 종목의 기존 차트를 유지한 채 차트부터 단독 로드.
+    renderSummary(); renderStats(); renderHUD(); renderChart();
+    loadChart(true);
+  }
 }
 
 /* ------------------------------------------------------------------ search */
@@ -1603,8 +1767,10 @@ function bindEvents() {
 
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible') return;
-    if (Date.now() - S.scanAt > 30000) loadScanner();
-    if (Date.now() - S.chartAt > 60000) loadChart(false);
+    var p = null;
+    var cttl = CHART_CLIENT_TTL[S.interval] || 60000;
+    if (Date.now() - S.chartAt > cttl) p = loadChart(false);
+    if (Date.now() - S.scanAt > SCAN_CLIENT_TTL) ensureScanner(p);
     if (S.chart && Date.now() - S.phaseAt > 60000) loadPhases();
   });
 }
@@ -1628,12 +1794,14 @@ function boot() {
 
   var chartUsed = false, scanUsed = false, phasesUsed = false;
   if (INIT) {
-    if (INIT.scanner && INIT.scanner.exchange === S.exchange && INIT.scanner.interval === S.interval) {
+    if (INIT.scanner && INIT.scanner.exchange === S.exchange && INIT.scanner.interval === scanInterval()) {
       S.scanner = INIT.scanner; S.scanAt = Date.now(); scanUsed = true;
+      scanCache[scanKey(INIT.scanner.exchange, INIT.scanner.interval)] = { data: INIT.scanner, at: S.scanAt };
     }
     if (INIT.chart && INIT.chart.exchange === S.exchange && INIT.chart.symbol === S.symbol &&
         INIT.chart.interval === S.interval && INIT.chart.limit === S.range) {
       S.chart = prepareChart(INIT.chart); S.chartAt = Date.now(); chartUsed = true;
+      chartCachePut(chartKey(S.exchange, S.symbol, S.interval, S.range), S.chart, S.chartAt);
     }
     if (INIT.phases && INIT.phases.exchange === S.exchange && INIT.phases.symbol === S.symbol) {
       S.phases = INIT.phases; S.phaseAt = Date.now(); phasesUsed = true;
@@ -1644,8 +1812,9 @@ function boot() {
   if (chartUsed) resetView();
   renderStrip(); renderScanList(); renderSummary(); renderStats(); renderHUD(); renderChart();
 
-  if (!chartUsed) loadChart(true);
-  if (!scanUsed) loadScanner();
+  var bootChart = null;
+  if (!chartUsed) bootChart = loadChart(true); else schedulePrefetch();
+  ensureScanner(scanUsed ? null : bootChart);
   if (!phasesUsed) loadPhases();
 }
 

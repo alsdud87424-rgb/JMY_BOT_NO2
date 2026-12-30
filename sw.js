@@ -3,7 +3,7 @@
  * - /api/* 와 /healthz 는 항상 네트워크 직행(절대 캐시하지 않음) → 오래된 시세 표시 방지.
  * - 문서(/, index.html)도 항상 네트워크에서 새로 받습니다. 오프라인이면 저장된 옛 화면 대신 안내문만 보여 줍니다.
  */
-const CACHE_NAME = 'wyckoff-pwa-shell-v2';
+const CACHE_NAME = 'wyckoff-pwa-shell-v3';
 const SHELL = [
   './manifest.webmanifest',
   './icon-192.png',
